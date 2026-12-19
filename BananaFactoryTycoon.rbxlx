@@ -1,0 +1,4744 @@
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
+	<Meta name="ExplicitAutoJoints">true</Meta>
+	<External>null</External>
+	<External>nil</External>
+	<Item class="Workspace" referent="0">
+		<Properties>
+			<string name="Name">Workspace</string>
+		</Properties>
+		<Item class="Terrain" referent="1">
+			<Properties>
+				<string name="Name">Terrain</string>
+			</Properties>
+		</Item>
+	</Item>
+	<Item class="ReplicatedStorage" referent="2">
+		<Properties>
+			<string name="Name">ReplicatedStorage</string>
+		</Properties>
+		<Item class="Folder" referent="3">
+			<Properties>
+				<string name="Name">Config</string>
+			</Properties>
+			<Item class="ModuleScript" referent="4">
+				<Properties>
+					<string name="Name">GameConfig</string>
+					<ProtectedString name="Source"><![CDATA[-- GameConfig: вся экономика и контент игры в одном месте.
+-- Все числа можно балансировать здесь, не трогая остальной код.
+local Config = {}
+
+Config.Version = "v1"
+Config.MaxPlayers = 10          -- вместимость сервера (участков тоже 10)
+Config.StartMoney = 10          -- стартовые деньги нового игрока
+Config.MaxMethodLevel = 2000    -- предел уровня одного способа заработка
+
+-- ====================================================================
+-- АДМИНЫ. Добавляйте Roblox User ID игроков сюда, либо прямо в игре
+-- через админ-меню (список сохраняется в DataStore и общее для всех).
+-- ====================================================================
+Config.Admins = {
+	-- 12345678,
+}
+
+-- ====================================================================
+-- ПЕРЕРОЖДЕНИЯ (престиж)
+-- ====================================================================
+Config.Rebirth = {
+	Base = 100000,   -- первое перерождение: 100K заработано за забег
+	Growth = 8,      -- требование растёт в 8 раз с каждым перерождением
+}
+
+-- ====================================================================
+-- ОФФЛАЙН-ЗАРАБОТОК (уменьшенный)
+-- ====================================================================
+Config.Offline = {
+	Rate = 0.4,      -- базовая эффективность: 40% от дохода
+	MaxHours = 8,    -- базовый максимум: 8 часов
+}
+
+-- ====================================================================
+-- БОНУСЫ ЗА ДРУЗЕЙ В СЕРВЕРЕ
+-- ====================================================================
+Config.Friend = {
+	IncomePerFriend = 0.15, -- +15% дохода за каждого друга
+	MaxFriends = 5,         -- максимум 5 друзей (до +75%)
+}
+
+-- ====================================================================
+-- БОНУСЫ ЗА ВРЕМЯ, ПРОВЕДЁННОЕ В ИГРЕ
+-- Награда = текущий доход × incomeSeconds (в секундах производства).
+-- ====================================================================
+Config.Playtime = {
+	Schedule = {
+		{ at = 300,   incomeSeconds = 120 },   -- через 5 мин
+		{ at = 900,   incomeSeconds = 600 },   -- через 15 мин
+		{ at = 1800,  incomeSeconds = 1800 },  -- через 30 мин
+		{ at = 3600,  incomeSeconds = 7200 },  -- через 60 мин
+	},
+	RepeatEvery = 3600,         -- далее каждый час
+	RepeatIncomeSeconds = 9000, -- и каждый час даёт 2.5 часа производства
+}
+
+-- ====================================================================
+-- МАГАЗИН ЗА ОЧКИ ПЕРЕРОЖДЕНИЯ (RP)
+-- ====================================================================
+Config.RPUpgrades = {
+	{ id = "income",      name = "Сила банана",       desc = "+25% ко всему доходу за уровень", baseCost = 1, growth = 1.7, maxLevel = 50 },
+	{ id = "offlineRate", name = "Глубокий сон",      desc = "+12% эффективности оффлайн-заработка (до 100%)", baseCost = 2, growth = 1.8, maxLevel = 5 },
+	{ id = "offlineHours",name = "Долгий сон",        desc = "+3 часа к лимиту оффлайна (до 23 ч)", baseCost = 2, growth = 2.0, maxLevel = 5 },
+	{ id = "startCash",   name = "Стартовый капитал", desc = "Старт каждого забега с деньгами: 10K × 8^уровень", baseCost = 2, growth = 1.6, maxLevel = 15 },
+	{ id = "discount",    name = "Скидка",            desc = "-4% на все покупки за уровень (макс. -40%)", baseCost = 3, growth = 1.9, maxLevel = 10 },
+	{ id = "friend",      name = "Командный дух",     desc = "+5% бонуса за каждого друга", baseCost = 3, growth = 1.8, maxLevel = 5 },
+	{ id = "playtime",    name = "Терпение",          desc = "+25% к наградам за время в игре", baseCost = 2, growth = 1.7, maxLevel = 8 },
+	{ id = "rpGain",      name = "Цикл жизни",        desc = "+15% к получению очков перерождения", baseCost = 4, growth = 2.0, maxLevel = 10 },
+	{ id = "autoBuy",     name = "Авто-менеджер",     desc = "1: авто-улучшения · 2: + авто-открытие методов · 3: + авто-стройки", baseCost = 5, growth = 4.0, maxLevel = 3 },
+}
+
+-- ====================================================================
+-- СПОСОБЫ ЗАРАБОТКА (покупаются и прокачиваются бесконечно)
+-- income    — базовый доход в секунду за уровень
+-- costBase  — стоимость первого улучшения (уровень 1 -> 2)
+-- growth    — множитель стоимости каждого следующего уровня
+-- unlock    — стоимость открытия (0 = стартовый, открыт сразу)
+-- requires  — id постройки, без которой метод открыть нельзя
+-- ====================================================================
+local function roman(n)
+	local map = {
+		{ 1000, "M" }, { 900, "CM" }, { 500, "D" }, { 400, "CD" },
+		{ 100, "C" }, { 90, "XC" }, { 50, "L" }, { 40, "XL" },
+		{ 10, "X" }, { 9, "IX" }, { 5, "V" }, { 4, "IV" }, { 1, "I" },
+	}
+	local s = ""
+	for _, v in ipairs(map) do
+		while n >= v[1] do
+			s = s .. v[2]
+			n = n - v[1]
+		end
+	end
+	return s
+end
+
+Config.MethodList = {
+	{ id = "palm",         name = "Банановая пальма",              unlock = 0,        income = 1,        costBase = 12,      growth = 1.14, style = "palm",       color = Color3.fromRGB(255, 214, 64) },
+	{ id = "cart",         name = "Тележка с бананами",            unlock = 150,      income = 12,       costBase = 120,     growth = 1.15, style = "cart",       color = Color3.fromRGB(230, 150, 70) },
+	{ id = "juice",        name = "Стойка с банановым соком",      unlock = 1800,     income = 140,      costBase = 1400,    growth = 1.15, style = "stand",      color = Color3.fromRGB(255, 200, 90) },
+	{ id = "bakery",       name = "Пекарня бананового хлеба",      unlock = 22000,    income = 1600,     costBase = 16000,   growth = 1.15, style = "house",      color = Color3.fromRGB(205, 140, 90) },
+	{ id = "cafe",         name = "Кафе «Банановое сплит»",        unlock = 260000,   income = 18000,    costBase = 180000,  growth = 1.15, style = "house2",     color = Color3.fromRGB(255, 140, 170) },
+	{ id = "factory",      name = "Фабрика бананов",               unlock = 3.2e6,    income = 200000,   costBase = 2e6,     growth = 1.16, style = "factory",    color = Color3.fromRGB(240, 190, 60),  requires = "conveyor" },
+	{ id = "chips",        name = "Завод банановых чипов",         unlock = 4e7,      income = 2.4e6,    costBase = 2.4e7,   growth = 1.16, style = "factorySilo",color = Color3.fromRGB(255, 170, 70) },
+	{ id = "icecream",     name = "Лаборатория мороженого",        unlock = 4.8e8,    income = 2.8e7,    costBase = 2.8e8,   growth = 1.16, style = "lab",        color = Color3.fromRGB(120, 220, 255) },
+	{ id = "spaceport",    name = "Банановый космодром",           unlock = 5.5e9,    income = 3.2e8,    costBase = 3.2e9,   growth = 1.16, style = "spaceport",  color = Color3.fromRGB(230, 230, 245), requires = "helipad" },
+	{ id = "rocket",       name = "Ракета «Банан-1»",              unlock = 6.5e10,   income = 3.7e9,    costBase = 3.7e10,  growth = 1.16, style = "rocket",     color = Color3.fromRGB(255, 110, 110) },
+	{ id = "station",      name = "Орбитальная банановая станция",  unlock = 7.5e11,   income = 4.2e10,   costBase = 4.2e11,  growth = 1.16, style = "station",    color = Color3.fromRGB(170, 200, 255) },
+	{ id = "moonmine",     name = "Лунная банановая шахта",        unlock = 8.5e12,   income = 4.9e11,   costBase = 4.9e12,  growth = 1.16, style = "mine",       color = Color3.fromRGB(200, 200, 210) },
+	{ id = "nano",         name = "Завод нано-бананов",            unlock = 1e14,     income = 5.6e12,   costBase = 5.6e13,  growth = 1.16, style = "lab2",       color = Color3.fromRGB(200, 120, 255) },
+	{ id = "drones",       name = "Армия банановых дронов",        unlock = 1.2e15,   income = 6.5e13,   costBase = 6.5e14,  growth = 1.16, style = "drones",     color = Color3.fromRGB(90, 240, 220) },
+	{ id = "reactor",      name = "Банановый реактор",             unlock = 1.4e16,   income = 7.5e14,   costBase = 7.5e15,  growth = 1.16, style = "reactor",    color = Color3.fromRGB(140, 255, 120) },
+	{ id = "sub",          name = "Подводная банановая ферма",     unlock = 1.6e17,   income = 8.6e15,   costBase = 8.6e16,  growth = 1.16, style = "sub",        color = Color3.fromRGB(90, 170, 255) },
+	{ id = "volcano",      name = "Банановый вулкан",              unlock = 1.8e18,   income = 9.9e16,   costBase = 9.9e17,  growth = 1.16, style = "volcano",    color = Color3.fromRGB(255, 130, 60) },
+	{ id = "dragon",       name = "Инкубатор банановых драконов",  unlock = 2.1e19,   income = 1.1e18,   costBase = 1.1e19,  growth = 1.16, style = "egg",        color = Color3.fromRGB(180, 255, 160) },
+	{ id = "crystalFarm",  name = "Кристаллическая ферма",         unlock = 2.5e20,   income = 1.3e19,   costBase = 1.3e20,  growth = 1.16, style = "crystal",    color = Color3.fromRGB(140, 250, 250) },
+	{ id = "teleport",     name = "Телепортёр бананов",            unlock = 2.9e21,   income = 1.5e20,   costBase = 1.5e21,  growth = 1.16, style = "portalGate", color = Color3.fromRGB(230, 120, 255) },
+	{ id = "bank",         name = "Банановый банк",                unlock = 3.3e22,   income = 1.7e21,   costBase = 1.7e22,  growth = 1.16, style = "tower",      color = Color3.fromRGB(255, 225, 140) },
+	{ id = "empire",       name = "Банановая империя",             unlock = 3.8e23,   income = 2e22,     costBase = 2e23,    growth = 1.16, style = "palace",     color = Color3.fromRGB(255, 210, 90) },
+	{ id = "supercomputer",name = "Банановый суперкомпьютер",      unlock = 4.4e24,   income = 2.3e23,   costBase = 2.3e24,  growth = 1.16, style = "reactor",    color = Color3.fromRGB(120, 255, 200) },
+	{ id = "blackhole",    name = "Банановая чёрная дыра",         unlock = 5e25,     income = 2.6e24,   costBase = 2.6e25,  growth = 1.16, style = "blackhole",  color = Color3.fromRGB(255, 190, 80) },
+}
+
+-- БЕСКОНЕЧНЫЕ тиры: после 24-го метода генерируются новые,
+-- всё дорожающие и дорожающие (игроку приходится играть дольше).
+Config.MaxTiers = 80
+local lateStyles = { "blackhole", "reactor", "station", "palace", "tower", "volcano", "crystal", "sub" }
+for tier = 25, Config.MaxTiers do
+	local prev = Config.MethodList[#Config.MethodList]
+	local income = prev.income * 12
+	table.insert(Config.MethodList, {
+		id = "tier" .. tier,
+		name = "Банановая сингулярность " .. roman(tier - 24),
+		unlock = income * 18,
+		income = income,
+		costBase = income * 10,
+		growth = 1.16,
+		style = lateStyles[(tier - 25) % #lateStyles + 1],
+		color = Color3.fromHSV(((tier * 47) % 360) / 360, 0.6, 1),
+	})
+end
+
+-- ====================================================================
+-- ПОСТРОЙКИ ТЕРРИТОРИИ (покупаются один раз, сохраняются навсегда,
+-- включая перерождения). special = строится по специальной схеме
+-- (дорожка, забор и т.д.), остальные занимают слот на участке.
+-- ====================================================================
+Config.BuildList = {
+	{ id = "path",          name = "Дорожка",                  cost = 600,          incomeMult = 0.02, style = "path",        special = true },
+	{ id = "fence",         name = "Забор",                    cost = 1500,         incomeMult = 0.02, style = "fence",       special = true },
+	{ id = "gate",          name = "Ворота",                   cost = 4000,         incomeMult = 0.02, style = "gate",        special = true },
+	{ id = "lamp",          name = "Фонари",                   cost = 9000,         incomeMult = 0.02, style = "lamp",        special = true },
+	{ id = "flowers",       name = "Клумбы",                   cost = 18000,        incomeMult = 0.02, style = "flowers",     special = true },
+	{ id = "bench",         name = "Скамейки",                 cost = 35000,        incomeMult = 0.02, style = "bench" },
+	{ id = "mailbox",       name = "Почтовый ящик",            cost = 60000,        incomeMult = 0.02, style = "mailbox" },
+	{ id = "trees",         name = "Декоративные деревья",     cost = 120000,       incomeMult = 0.03, style = "trees" },
+	{ id = "fountain",      name = "Фонтан",                   cost = 250000,       incomeMult = 0.03, style = "fountain" },
+	{ id = "shed",          name = "Сарай",                    cost = 500000,       incomeMult = 0.03, style = "shed" },
+	{ id = "conveyor",      name = "Конвейер",                 cost = 800000,       incomeMult = 0.04, style = "conveyor" },
+	{ id = "silo",          name = "Силос",                    cost = 1200000,      incomeMult = 0.03, style = "silo" },
+	{ id = "office",        name = "Офис",                     cost = 6000000,      incomeMult = 0.04, style = "office" },
+	{ id = "statue",        name = "Статуя Банана",            cost = 15000000,     incomeMult = 0.05, style = "statue" },
+	{ id = "pool",          name = "Бассейн",                  cost = 40000000,     incomeMult = 0.04, style = "pool" },
+	{ id = "helipad",       name = "Гелипорт",                 cost = 150000000,    incomeMult = 0.05, style = "helipad" },
+	{ id = "billboard",     name = "Биллборд",                 cost = 400000000,    incomeMult = 0.04, style = "billboard" },
+	{ id = "roboGarden",    name = "Робо-сад",                 cost = 2e9,          incomeMult = 0.05, style = "roboGarden" },
+	{ id = "monument",      name = "Золотой монумент",         cost = 1e10,         incomeMult = 0.08, style = "monument" },
+	{ id = "crystalBig",    name = "Кристалл банана",          cost = 1e11,         incomeMult = 0.08, style = "crystalBig" },
+	{ id = "skyscraper",    name = "Банановый небоскрёб",      cost = 1e12,         incomeMult = 0.10, style = "tower" },
+	{ id = "spaceportBig",  name = "Космопорт",                cost = 2e13,         incomeMult = 0.10, style = "spaceportBig" },
+	{ id = "portalBig",     name = "Портал бананов",           cost = 5e14,         incomeMult = 0.12, style = "portalGate" },
+	{ id = "palaceBig",     name = "Дворец бананового короля", cost = 5e15,         incomeMult = 0.15, style = "palace" },
+	{ id = "eternalGarden", name = "Вечный сад",               cost = 5e17,         incomeMult = 0.15, style = "eternal" },
+	{ id = "throne",        name = "Трон банана",              cost = 1e20,         incomeMult = 0.20, style = "throne" },
+}
+
+-- ====================================================================
+-- ДОНАТ. Цены в Robux, productId/passId заполняются в Roblox Dashboard
+-- (см. README). Деньги считаются от текущего дохода и ограничены
+-- долей от требования перерождения — экономику не сломает.
+-- ====================================================================
+Config.Products = {
+	{ id = "bananas_small", name = "Горсть бананов",  price = 25,  incomeSeconds = 1800,  minCash = 1000,   capFraction = 0.05, productId = 0 },
+	{ id = "bananas_mid",   name = "Ящик бананов",   price = 79,  incomeSeconds = 7200,  minCash = 5000,   capFraction = 0.15, productId = 0 },
+	{ id = "bananas_big",   name = "Фура бананов",   price = 199, incomeSeconds = 28800, minCash = 25000,  capFraction = 0.40, productId = 0 },
+}
+
+Config.Gamepasses = {
+	{ id = "double_income", name = "Золотые ладони",   price = 199, desc = "×2 ко всему доходу навсегда",      passId = 0 },
+	{ id = "double_offline",name = "Временная машина", price = 149, desc = "Оффлайн-заработок ×2",             passId = 0 },
+	{ id = "vip",           name = "VIP-плантация",   price = 99,  desc = "+15% ко всему доходу навсегда",    passId = 0 },
+}
+
+-- ====================================================================
+-- Служебные интервалы (секунды)
+-- ====================================================================
+Config.StateInterval = 1.0        -- как часто сервер шлёт состояние клиенту
+Config.AutoBuyInterval = 1.0      -- как часто работает авто-менеджер
+Config.AutosaveInterval = 60.0    -- автосейв в DataStore
+Config.ActionRateLimit = 15       -- максимум действий в секунду от игрока
+
+-- Индексы для удобства доступа
+Config.Methods = {}
+for _, m in ipairs(Config.MethodList) do
+	Config.Methods[m.id] = m
+end
+Config.Builds = {}
+for _, b in ipairs(Config.BuildList) do
+	Config.Builds[b.id] = b
+end
+Config.RP = {}
+for _, r in ipairs(Config.RPUpgrades) do
+	Config.RP[r.id] = r
+end
+
+return Config
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="5">
+				<Properties>
+					<string name="Name">NumberFormat</string>
+					<ProtectedString name="Source"><![CDATA[-- NumberFormat: форматирование гигантских чисел (1.25K, 3.4M, 12.5Qa...) и парсинг ввода.
+local NumberFormat = {}
+
+local SUFFIXES = { "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc" }
+
+local function log10(n)
+	return math.log(n) / math.log(10)
+end
+
+-- Округление до 2 знаков с обрезкой вида 2.00 -> 2
+local function trim(txt)
+	if txt:find("%.", 1, true) then
+		txt = txt:gsub("0+$", "")
+		txt = txt:gsub("%.$", "")
+	end
+	return txt
+end
+
+function NumberFormat.format(n)
+	if n == nil then
+		return "0"
+	end
+	if n ~= n or n == math.huge then
+		return "∞"
+	end
+	n = math.floor(n)
+	if n < 0 then
+		return "-" .. NumberFormat.format(-n)
+	end
+	if n < 1000 then
+		return tostring(n)
+	end
+	local tier = math.floor(log10(n) / 3)
+	if tier < 1 then
+		tier = 1
+	end
+	if tier >= #SUFFIXES then
+		local mant = n / (10 ^ (tier * 3))
+		return trim(string.format("%.2f", mant)) .. "e" .. tostring(tier * 3)
+	end
+	local scaled = n / (10 ^ (tier * 3))
+	return trim(string.format("%.2f", scaled)) .. SUFFIXES[tier + 1]
+end
+
+-- "123", "1.5K", "2M", "1e6" -> число (или nil)
+function NumberFormat.parse(str)
+	if type(str) == "number" then
+		return str
+	end
+	if type(str) ~= "string" then
+		return nil
+	end
+	str = str:gsub("%s", ""):upper()
+	if str == "" then
+		return nil
+	end
+	local direct = tonumber(str)
+	if direct then
+		return direct
+	end
+	local suffixMap = {
+		K = 1e3, M = 1e6, B = 1e9, T = 1e12, QA = 1e15, QI = 1e18,
+		SX = 1e21, SP = 1e24, OC = 1e27, NO = 1e30, DC = 1e33,
+	}
+	local num, suf = str:match("^([%d%.]+)(%a*)$")
+	if num and suf ~= "" then
+		local mult = suffixMap[suf]
+		local value = tonumber(num)
+		if mult and value then
+			return value * mult
+		end
+		return nil
+	end
+	return nil
+end
+
+return NumberFormat
+]]></ProtectedString>
+				</Properties>
+			</Item>
+		</Item>
+		<Item class="Folder" referent="6">
+			<Properties>
+				<string name="Name">Remotes</string>
+			</Properties>
+			<Item class="RemoteEvent" referent="7">
+				<Properties>
+					<string name="Name">Action</string>
+				</Properties>
+			</Item>
+			<Item class="RemoteEvent" referent="8">
+				<Properties>
+					<string name="Name">State</string>
+				</Properties>
+			</Item>
+			<Item class="RemoteEvent" referent="9">
+				<Properties>
+					<string name="Name">Notify</string>
+				</Properties>
+			</Item>
+		</Item>
+	</Item>
+	<Item class="ServerScriptService" referent="10">
+		<Properties>
+			<string name="Name">ServerScriptService</string>
+		</Properties>
+		<Item class="Folder" referent="11">
+			<Properties>
+				<string name="Name">Server</string>
+			</Properties>
+			<Item class="Script" referent="12">
+				<Properties>
+					<string name="Name">ServerMain</string>
+					<ProtectedString name="Source"><![CDATA[-- ServerMain: точка входа сервера. Игроки, участки, экономика, сейвы, действия.
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Config = require(ReplicatedStorage.Config.GameConfig)
+local NumberFormat = require(ReplicatedStorage.Config.NumberFormat)
+
+local Action = ReplicatedStorage.Remotes.Action
+local State = ReplicatedStorage.Remotes.State
+local Notify = ReplicatedStorage.Remotes.Notify
+
+local Modules = script.Parent.Modules
+local Models = require(Modules.Models)
+local Economy = require(Modules.Economy)
+local PlotBuilder = require(Modules.PlotBuilder)
+local DataManager = require(Modules.DataManager)
+local Admin = require(Modules.Admin)
+local Products = require(Modules.Products)
+
+-- Вместимость сервера (MaxPlayers задаётся в Game Settings, дублируем здесь)
+pcall(function()
+	Players.MaxPlayers = Config.MaxPlayers
+end)
+
+-- =====================================================================
+-- Сессии игроков
+-- =====================================================================
+local sessions = {}       -- массив сессий
+local byUserId = {}       -- userId -> сессия
+local plots = {}          -- участки 1..10
+local friendCache = {}
+
+local buildState -- объявлено заранее, определение ниже
+
+local function notify(session, msg, kind)
+	Notify:FireClient(session.player, { msg = msg, kind = kind or "info" })
+end
+
+local function pushState(player)
+	local session = byUserId[player.UserId]
+	if not session then
+		return
+	end
+	State:FireClient(player, buildState(session))
+end
+
+-- =====================================================================
+-- Визуал участка: модели методов и построек
+-- =====================================================================
+local function methodScale(tier)
+	return 1 + math.min(tier - 1, 50) * 0.03
+end
+
+local function ensureMethodModel(session, tier)
+	local def = Config.MethodList[tier]
+	if not def then
+		return
+	end
+	local name = "M_" .. def.id
+	if session.plot.models:FindFirstChild(name) then
+		return
+	end
+	local model = Models.build(def.style, { scale = methodScale(tier), color = def.color, name = name })
+	PlotBuilder.place(session.plot, model, PlotBuilder.methodSlot(session.plot, tier))
+end
+
+local function ensureBuildModel(session, def)
+	local name = "B_" .. def.id
+	if session.plot.models:FindFirstChild(name) then
+		return
+	end
+	local model = Models.build(def.style, { scale = 1, color = nil, name = name })
+	PlotBuilder.place(session.plot, model, PlotBuilder.buildSlot(session.plot, def))
+end
+
+local function clearMethodModels(session)
+	for _, child in ipairs(session.plot.models:GetChildren()) do
+		if child.Name:sub(1, 2) == "M_" then
+			child:Destroy()
+		end
+	end
+end
+
+local function syncVisuals(session)
+	for tier, def in ipairs(Config.MethodList) do
+		if (session.data.methods[def.id] or 0) >= 1 then
+			ensureMethodModel(session, tier)
+		end
+	end
+	for _, def in ipairs(Config.BuildList) do
+		if session.data.builds[def.id] then
+			ensureBuildModel(session, def)
+		end
+	end
+end
+
+-- =====================================================================
+-- Состояние для клиента
+-- =====================================================================
+local function shallowCopy(t)
+	local c = {}
+	for k, v in pairs(t) do
+		c[k] = v
+	end
+	return c
+end
+
+buildState = function(session)
+	local d = session.data
+	local req = Economy.rebirthRequirement(d.rebirths)
+
+	local methodState = {}
+	local methodCosts = {}
+	for _, def in ipairs(Config.MethodList) do
+		local lvl = d.methods[def.id] or 0
+		methodState[def.id] = lvl
+		if lvl >= 1 then
+			methodCosts[def.id] = Economy.methodUpgradeCost(session, def)
+		else
+			methodCosts[def.id] = Economy.methodUnlockCost(session, def)
+		end
+	end
+
+	local buildState = {}
+	local buildCosts = {}
+	for _, def in ipairs(Config.BuildList) do
+		buildState[def.id] = d.builds[def.id] and true or false
+		buildCosts[def.id] = Economy.buildCost(session, def)
+	end
+
+	local rpCosts = {}
+	for _, def in ipairs(Config.RPUpgrades) do
+		rpCosts[def.id] = Economy.rpUpgradeCost(def, d.rpUp[def.id] or 0)
+	end
+
+	local offlineRate, offlineHours = Economy.offlineParams(session)
+	local nextAt, nextIncomeSeconds = Economy.nextPlaytimeReward(d)
+	local nextRewardAmount = math.floor(session.income * nextIncomeSeconds * (1 + 0.25 * (d.rpUp.playtime or 0)))
+
+	local friendNames = {}
+	for _, s in ipairs(sessions) do
+		if s ~= session and s.friends and s.friends[session.player.UserId] then
+			table.insert(friendNames, s.player.DisplayName)
+		end
+	end
+
+	local playerList = {}
+	for _, s in ipairs(sessions) do
+		table.insert(playerList, { userId = s.player.UserId, name = s.player.Name, displayName = s.player.DisplayName })
+	end
+
+	local productEstimates = {}
+	for _, def in ipairs(Config.Products) do
+		productEstimates[def.id] = Products.cashAmount(session, def)
+	end
+
+	local state = {
+		money = d.money,
+		income = session.income,
+		incomeBase = session.incomeBase,
+		buildMult = Economy.buildMultiplier(session),
+		friendMult = Economy.friendMultiplier(session),
+		friendCount = session.friendCount or 0,
+		friends = friendNames,
+		players = playerList,
+		rebirths = d.rebirths,
+		rp = d.rp,
+		rpTotal = d.rpTotal,
+		earnedRun = d.earnedRun,
+		earnedTotal = d.earnedTotal,
+		rebirthReq = req,
+		rpGainPreview = Economy.rebirthRpGain(session),
+		canRebirth = d.earnedRun >= req,
+		methods = methodState,
+		methodCosts = methodCosts,
+		builds = buildState,
+		buildCosts = buildCosts,
+		rpUp = shallowCopy(d.rpUp),
+		rpCosts = rpCosts,
+		autoBuy = d.autoBuy or 0,
+		playTime = d.playTime or 0,
+		rewardCount = d.rewardCount or 0,
+		nextRewardAt = nextAt,
+		nextRewardAmount = nextRewardAmount,
+		offlineRate = offlineRate,
+		offlineHours = offlineHours,
+		offlinePending = session.offlinePending or 0,
+		serverTime = workspace:GetServerTimeNow(),
+		admin = Admin.isAdmin(session.player.UserId),
+		gamepasses = shallowCopy(session.passes or {}),
+		productEstimates = productEstimates,
+		plotIndex = session.plot and session.plot.index or 0,
+	}
+	if state.admin then
+		state.adminList = DataManager.adminList()
+	end
+	return state
+end
+
+-- =====================================================================
+-- Друзья
+-- =====================================================================
+local function areFriends(a, b)
+	local key
+	if a.UserId < b.UserId then
+		key = a.UserId .. "_" .. b.UserId
+	else
+		key = b.UserId .. "_" .. a.UserId
+	end
+	if friendCache[key] ~= nil then
+		return friendCache[key]
+	end
+	local ok, res = pcall(function()
+		return a:IsFriendsWith(b.UserId)
+	end)
+	friendCache[key] = (ok and res) or false
+	return friendCache[key]
+end
+
+local function refreshFriends()
+	for _, s in ipairs(sessions) do
+		s.friends = {}
+		local count = 0
+		for _, o in ipairs(sessions) do
+			if o ~= s and areFriends(s.player, o.player) then
+				s.friends[o.player.UserId] = true
+				count = count + 1
+			end
+		end
+		s.friendCount = count
+		Economy.computeIncome(s)
+	end
+end
+
+-- =====================================================================
+-- Участки
+-- =====================================================================
+local function assignPlot(session)
+	local d = session.data
+	local slot = d.plotSlot
+	if not (slot and slot >= 1 and slot <= #plots) or plots[slot].owner then
+		slot = nil
+		for i, plot in ipairs(plots) do
+			if not plot.owner then
+				slot = i
+				break
+			end
+		end
+	end
+	if not slot then
+		session.player:Kick("Сервер переполнен") -- не должно случиться при MaxPlayers=10
+		return
+	end
+	local plot = plots[slot]
+	plot.owner = session.player.UserId
+	d.plotSlot = slot
+	session.plot = plot
+	PlotBuilder.setOwner(plot, session.player.UserId, session.player.DisplayName)
+end
+
+local function releasePlot(session)
+	if session.plot then
+		session.plot.owner = nil
+		PlotBuilder.setOwner(session.plot, 0, nil)
+		PlotBuilder.clearModels(session.plot)
+		session.plot = nil
+	end
+end
+
+-- =====================================================================
+-- Персонаж
+-- =====================================================================
+local function onCharacter(session, character)
+	Admin.applyFrozenToCharacter(session, character)
+	if session.plot then
+		character:PivotTo(session.plot.spawnCFrame)
+	end
+end
+
+-- =====================================================================
+-- Лидерборд
+-- =====================================================================
+local function setupLeaderstats(session)
+	local player = session.player
+	local old = player:FindFirstChild("leaderstats")
+	if old then
+		old:Destroy()
+	end
+	local ls = Instance.new("Folder")
+	ls.Name = "leaderstats"
+	ls.Parent = player
+	local reb = Instance.new("IntValue")
+	reb.Name = "Перерождения"
+	reb.Value = session.data.rebirths
+	reb.Parent = ls
+	local mon = Instance.new("StringValue")
+	mon.Name = "Бананы"
+	mon.Value = NumberFormat.format(session.data.money)
+	mon.Parent = ls
+	session.lsRebirths = reb
+	session.lsMoney = mon
+end
+
+-- =====================================================================
+-- Вход / выход игрока
+-- =====================================================================
+local function onPlayerAdded(player)
+	local data = DataManager.load(player)
+	-- игрок мог выйти, пока грузились данные
+	if not player:IsDescendantOf(Players) then
+		return
+	end
+	local session = {
+		player = player,
+		data = data,
+		income = 0,
+		incomeBase = 0,
+		friendCount = 0,
+		friends = {},
+		passes = {},
+		plot = nil,
+		offlinePending = 0,
+		frozen = false,
+	}
+	byUserId[player.UserId] = session
+	table.insert(sessions, session)
+
+	setupLeaderstats(session)
+	assignPlot(session)
+
+	-- пассы (может подвиснуть — ок, мы в корутине)
+	Products.loadPasses(session)
+
+	Economy.computeIncome(session)
+	session.offlinePending = Economy.grantOffline(session)
+	refreshFriends()
+
+	if session.offlinePending > 0 then
+		notify(session, "Пока вас не было, фабрика заработала " .. NumberFormat.format(session.offlinePending) .. " бананов!", "reward")
+	end
+
+	-- уведомления друзьям
+	for _, s in ipairs(sessions) do
+		if s ~= session and s.friends[player.UserId] then
+			notify(s, player.DisplayName .. " (друг) вошёл в сервер — бонус к доходу!", "reward")
+		end
+	end
+
+	if player.Character then
+		onCharacter(session, player.Character)
+	end
+	player.CharacterAdded:Connect(function(character)
+		onCharacter(session, character)
+	end)
+
+	notify(session, "Добро пожаловать на банановую фабрику! Прокачивайте пальму и открывайте новые методы заработка.", "info")
+	if Admin.isAdmin(player.UserId) then
+		notify(session, "Вы админ: откройте меню «Админ» внизу экрана.", "info")
+	end
+
+	-- модели уже построенного
+	syncVisuals(session)
+
+	pushState(player)
+end
+
+local function onPlayerRemoving(player)
+	local session = byUserId[player.UserId]
+	if not session then
+		return
+	end
+	task.spawn(function()
+		DataManager.save(player, session.data)
+	end)
+	releasePlot(session)
+	byUserId[player.UserId] = nil
+	for i, s in ipairs(sessions) do
+		if s == session then
+			table.remove(sessions, i)
+			break
+		end
+	end
+	refreshFriends()
+	for _, s in ipairs(sessions) do
+		pushState(s.player)
+	end
+end
+
+-- =====================================================================
+-- Действия от клиента
+-- =====================================================================
+local rateBuckets = {}
+
+local adminCtx = {
+	sessions = sessions,
+	notify = notify,
+	pushState = pushState,
+	refreshAdmins = function()
+		for _, s in ipairs(sessions) do
+			if Admin.isAdmin(s.player.UserId) then
+				pushState(s.player)
+			end
+		end
+	end,
+}
+
+local function handleAction(player, payload)
+	local session = byUserId[player.UserId]
+	if not session or type(payload) ~= "table" or type(payload.type) ~= "string" then
+		return
+	end
+
+	-- анти-спам
+	local now = os.clock()
+	local bucket = rateBuckets[player.UserId]
+	if not bucket then
+		bucket = { count = 0, reset = now + 1 }
+		rateBuckets[player.UserId] = bucket
+	end
+	if now > bucket.reset then
+		bucket.count = 0
+		bucket.reset = now + 1
+	end
+	bucket.count = bucket.count + 1
+	if bucket.count > Config.ActionRateLimit then
+		return
+	end
+
+	local t = payload.type
+	if t == "hello" then
+		pushState(player)
+		return
+	end
+	if t == "ackOffline" then
+		session.offlinePending = 0
+		pushState(player)
+		return
+	end
+	if t == "product" then
+		Products.promptProduct(session, payload.id)
+		return
+	end
+	if t == "pass" then
+		Products.promptPass(session, payload.id)
+		return
+	end
+	if t == "admin" then
+		if Admin.isAdmin(player.UserId) then
+			Admin.handle(session, payload, adminCtx)
+		end
+		return
+	end
+
+	local ok, err
+	if t == "unlock" then
+		ok, err = Economy.unlockMethod(session, payload.id)
+		if ok then
+			for tier, def in ipairs(Config.MethodList) do
+				if def.id == payload.id then
+					ensureMethodModel(session, tier)
+					break
+				end
+			end
+		end
+	elseif t == "upgrade" then
+		ok, err = Economy.upgradeMethod(session, payload.id)
+	elseif t == "build" then
+		ok, err = Economy.buyBuild(session, payload.id)
+		if ok and Config.Builds[payload.id] then
+			ensureBuildModel(session, Config.Builds[payload.id])
+		end
+	elseif t == "rp" then
+		ok, err = Economy.buyRpUpgrade(session, payload.id)
+	elseif t == "rebirth" then
+		ok, err = Economy.doRebirth(session)
+		if ok then
+			clearMethodModels(session)
+			syncVisuals(session)
+			notify(session, "ПЕРЕРОЖДЕНИЕ #" .. session.data.rebirths .. "! +" .. tostring(err) .. " очков перерождения", "rebirth")
+		end
+	elseif t == "autoBuy" then
+		session.data.autoBuy = (session.data.autoBuy == 1) and 0 or 1
+		ok = true
+	else
+		return
+	end
+
+	if ok then
+		pushState(player)
+	else
+		notify(session, err or "Действие недоступно", "error")
+	end
+end
+
+Action.OnServerEvent:Connect(function(player, payload)
+	local ok, err = pcall(handleAction, player, payload)
+	if not ok then
+		warn("[Action] Ошибка: " .. tostring(err))
+	end
+end)
+
+-- =====================================================================
+-- Главный цикл: доход, награды за время, авто-менеджер, сейвы
+-- =====================================================================
+local accState, accAuto, accSave = 0, 0, 0
+
+RunService.Heartbeat:Connect(function(dt)
+	if dt > 0.25 then
+		dt = 0.25
+	end
+
+	for _, s in ipairs(sessions) do
+		local income = s.income or 0
+		if income > 0 then
+			local add = income * dt
+			s.data.money = s.data.money + add
+			s.data.earnedRun = s.data.earnedRun + add
+			s.data.earnedTotal = s.data.earnedTotal + add
+		end
+		s.data.playTime = (s.data.playTime or 0) + dt
+
+		-- упали в бездну — телепорт обратно на участок
+		local char = s.player.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if root and root.Position.Y < -40 and s.plot then
+			char:PivotTo(s.plot.spawnCFrame)
+		end
+	end
+
+	accState = accState + dt
+	if accState >= Config.StateInterval then
+		accState = 0
+		for _, s in ipairs(sessions) do
+			-- награды за время в игре
+			while true do
+				local amount = Economy.checkPlaytimeReward(s)
+				if not amount or amount <= 0 then
+					break
+				end
+				local at, _ = Economy.nextPlaytimeReward(s.data)
+				notify(s, "Награда за время в игре: +" .. NumberFormat.format(amount) .. " бананов!", "reward")
+			end
+			pushState(s.player)
+		end
+	end
+
+	accAuto = accAuto + dt
+	if accAuto >= Config.AutoBuyInterval then
+		accAuto = 0
+		for _, s in ipairs(sessions) do
+			local bought = Economy.autoBuy(s)
+			if bought and bought > 0 then
+				pushState(s.player)
+			end
+		end
+	end
+
+	accSave = accSave + dt
+	if accSave >= Config.AutosaveInterval then
+		accSave = 0
+		for _, s in ipairs(sessions) do
+			task.spawn(function()
+				DataManager.save(s.player, s.data)
+			end)
+		end
+	end
+end)
+
+-- =====================================================================
+-- Запуск
+-- =====================================================================
+DataManager.init()
+plots = PlotBuilder.createAll()
+
+Products.setup({
+	getSession = function(player)
+		return byUserId[player.UserId]
+	end,
+	notify = notify,
+	pushState = pushState,
+})
+
+Players.PlayerAdded:Connect(function(player)
+	local ok, err = pcall(onPlayerAdded, player)
+	if not ok then
+		warn("[Server] Ошибка при входе " .. player.Name .. ": " .. tostring(err))
+	end
+end)
+Players.PlayerRemoving:Connect(function(player)
+	rateBuckets[player.UserId] = nil
+	local ok, err = pcall(onPlayerRemoving, player)
+	if not ok then
+		warn("[Server] Ошибка при выходе " .. player.Name .. ": " .. tostring(err))
+	end
+end)
+
+-- игроки, зашедшие до подключения обработчика
+for _, player in ipairs(Players:GetPlayers()) do
+	if #Players:GetPlayers() > Config.MaxPlayers then
+		player:Kick("Сервер заполнен (максимум " .. Config.MaxPlayers .. " игроков)")
+	else
+		task.spawn(function()
+			local ok, err = pcall(onPlayerAdded, player)
+			if not ok then
+				warn("[Server] Ошибка при входе " .. player.Name .. ": " .. tostring(err))
+			end
+		end)
+	end
+end
+
+game:BindToClose(function()
+	for _, s in ipairs(sessions) do
+		pcall(function()
+			DataManager.save(s.player, s.data)
+		end)
+	end
+	task.wait(1)
+end)
+
+print("[BananaFactoryTycoon] Сервер запущен. Участков: " .. #plots .. ", методов: " .. #Config.MethodList)
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="Folder" referent="13">
+				<Properties>
+					<string name="Name">Modules</string>
+				</Properties>
+				<Item class="ModuleScript" referent="14">
+					<Properties>
+						<string name="Name">Models</string>
+						<ProtectedString name="Source"><![CDATA[-- Models: процедурные модели построек и способов заработка.
+-- Всё строится из простых деталей, внешние ассеты не нужны.
+local Models = {}
+
+local PartType = Enum.PartType
+local Material = Enum.Material
+
+local PAL = {
+	brown = Color3.fromRGB(120, 78, 45),
+	darkBrown = Color3.fromRGB(88, 56, 34),
+	wood = Color3.fromRGB(150, 100, 62),
+	green = Color3.fromRGB(72, 168, 82),
+	darkGreen = Color3.fromRGB(44, 118, 58),
+	yellow = Color3.fromRGB(255, 214, 64),
+	red = Color3.fromRGB(206, 72, 72),
+	darkRed = Color3.fromRGB(150, 62, 58),
+	blue = Color3.fromRGB(74, 132, 220),
+	water = Color3.fromRGB(84, 164, 242),
+	sky = Color3.fromRGB(120, 205, 255),
+	gray = Color3.fromRGB(152, 152, 158),
+	lightGray = Color3.fromRGB(205, 205, 212),
+	darkGray = Color3.fromRGB(72, 72, 80),
+	white = Color3.fromRGB(236, 236, 242),
+	gold = Color3.fromRGB(255, 196, 62),
+	dimGold = Color3.fromRGB(206, 164, 78),
+	neonCyan = Color3.fromRGB(80, 240, 255),
+	neonGreen = Color3.fromRGB(120, 255, 140),
+	neonPurple = Color3.fromRGB(202, 120, 255),
+	neonOrange = Color3.fromRGB(255, 152, 62),
+	neonPink = Color3.fromRGB(255, 110, 200),
+	neonYellow = Color3.fromRGB(255, 240, 90),
+	rock = Color3.fromRGB(120, 118, 112),
+}
+
+local function add(m, props)
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.Size = props.size
+	local cf = CFrame.new(props.pos[1], props.pos[2], props.pos[3])
+	local rot = props.rot
+	if rot then
+		cf = cf * CFrame.Angles(math.rad(rot[1] or 0), math.rad(rot[2] or 0), math.rad(rot[3] or 0))
+	end
+	p.CFrame = cf
+	p.Color = props.color or PAL.gray
+	p.Material = props.material or Material.SmoothPlastic
+	p.Transparency = props.transparency or 0
+	if props.shape then
+		p.Shape = props.shape
+	end
+	if props.name then
+		p.Name = props.name
+	end
+	p.Parent = m
+	return p
+end
+
+-- Параллелепипед
+local function box(m, sx, sy, sz, x, y, z, color, opts)
+	opts = opts or {}
+	return add(m, {
+		size = Vector3.new(sx, sy, sz), pos = { x, y, z }, rot = opts.rot,
+		color = color, material = opts.material, transparency = opts.transparency, name = opts.name,
+	})
+end
+
+-- Сфера
+local function ball(m, d, x, y, z, color, opts)
+	opts = opts or {}
+	return add(m, {
+		size = Vector3.new(d, d, d), pos = { x, y, z }, rot = opts.rot,
+		color = color, shape = PartType.Ball,
+		material = opts.material, transparency = opts.transparency, name = opts.name,
+	})
+end
+
+-- Цилиндр: ось вдоль X, либо vertical=true (вдоль Y)
+local function cyl(m, length, dia, x, y, z, color, opts)
+	opts = opts or {}
+	local rot = opts.rot
+	if opts.vertical and not rot then
+		rot = { 0, 0, 90 }
+	end
+	return add(m, {
+		size = Vector3.new(length, dia, dia), pos = { x, y, z }, rot = rot,
+		color = color, shape = PartType.Cylinder,
+		material = opts.material, transparency = opts.transparency, name = opts.name,
+	})
+end
+
+local function surfaceText(part, text, textColor, bg)
+	local sg = Instance.new("SurfaceGui")
+	sg.Face = Enum.NormalId.Back
+	sg.CanvasSize = Vector2.new(700, 200)
+	sg.Parent = part
+	local tl = Instance.new("TextLabel")
+	tl.Size = UDim2.fromScale(1, 1)
+	tl.BackgroundTransparency = bg and 0 or 1
+	if bg then
+		tl.BackgroundColor3 = bg
+	end
+	tl.TextColor3 = textColor or Color3.new(1, 1, 1)
+	tl.Font = Enum.Font.GothamBold
+	tl.TextScaled = true
+	tl.Text = text
+	tl.Parent = sg
+	return tl
+end
+
+-- =====================================================================
+-- СТИЛИ
+-- =====================================================================
+local styles = {}
+
+-- Пальма
+styles.palm = function(m, s, c)
+	cyl(m, 9 * s, 1.2 * s, 0, 4.5 * s, 0, PAL.brown, { vertical = true })
+	cyl(m, 1.6 * s, 7.4 * s, 0, 9.4 * s, 0, PAL.green, { vertical = true })
+	cyl(m, 1.2 * s, 5.2 * s, 0, 10.6 * s, 0, PAL.darkGreen, { vertical = true })
+	ball(m, 3.6 * s, 0, 11.4 * s, 0, PAL.green)
+	ball(m, 1.3 * s, 1.7 * s, 8.7 * s, 1.0 * s, PAL.neonYellow)
+	ball(m, 1.3 * s, -1.5 * s, 8.5 * s, 1.2 * s, PAL.neonYellow)
+	ball(m, 1.2 * s, 0.4 * s, 8.3 * s, -1.8 * s, PAL.neonYellow)
+end
+
+-- Тележка
+styles.cart = function(m, s, c)
+	box(m, 5 * s, 2.6 * s, 8 * s, 0, 2.9 * s, 0, c or PAL.wood)
+	box(m, 5.4 * s, 0.5 * s, 8.4 * s, 0, 4.3 * s, 0, PAL.darkBrown)
+	for _, sx in ipairs({ -2.6, 2.6 }) do
+		for _, sz in ipairs({ -2.6, 2.6 }) do
+			cyl(m, 0.7 * s, 2.2 * s, sx * s, 1.1 * s, sz * s, PAL.darkGray)
+		end
+	end
+	box(m, 0.4 * s, 0.4 * s, 4 * s, 0, 4.6 * s, -6 * s, PAL.darkBrown, { rot = { -28, 0, 0 } })
+	ball(m, 3 * s, 0, 5.6 * s, 0.6 * s, PAL.neonYellow)
+	ball(m, 2 * s, -1.2 * s, 5.2 * s, -1.6 * s, PAL.yellow)
+	ball(m, 2 * s, 1.4 * s, 5.2 * s, -1.2 * s, PAL.yellow)
+end
+
+-- Стойка с соком
+styles.stand = function(m, s, c)
+	box(m, 7 * s, 0.4 * s, 5 * s, 0, 0.2 * s, 0, PAL.darkBrown)
+	box(m, 6 * s, 2.4 * s, 1.2 * s, 0, 1.6 * s, 1.7 * s, PAL.wood)
+	box(m, 6 * s, 4 * s, 0.4 * s, 0, 2.4 * s, -2.1 * s, c or PAL.yellow)
+	box(m, 0.3 * s, 4.6 * s, 0.3 * s, -3 * s, 2.3 * s, 1.9 * s, PAL.darkBrown)
+	box(m, 0.3 * s, 4.6 * s, 0.3 * s, 3 * s, 2.3 * s, 1.9 * s, PAL.darkBrown)
+	box(m, 7.6 * s, 0.4 * s, 5.6 * s, 0, 4.7 * s, 0, PAL.red)
+	box(m, 7.6 * s, 0.3 * s, 1.4 * s, 0, 4.2 * s, 2.9 * s, PAL.white, { rot = { -18, 0, 0 } })
+	box(m, 4.4 * s, 1 * s, 0.3 * s, 0, 5.5 * s, -1.6 * s, PAL.neonYellow)
+	for i = -1, 1 do
+		cyl(m, 1 * s, 0.6 * s, i * 1.4 * s, 3.1 * s, 1.7 * s, PAL.neonOrange, { vertical = true })
+	end
+end
+
+-- Пекарня
+styles.house = function(m, s, c)
+	box(m, 8 * s, 6 * s, 7 * s, 0, 3 * s, 0, c or PAL.wood)
+	box(m, 8.8 * s, 0.4 * s, 4.6 * s, 0, 7 * s, -1.9 * s, PAL.darkRed, { rot = { -32, 0, 0 } })
+	box(m, 8.8 * s, 0.4 * s, 4.6 * s, 0, 7 * s, 1.9 * s, PAL.darkRed, { rot = { 32, 0, 0 } })
+	box(m, 1.9 * s, 3 * s, 0.3 * s, 0, 1.5 * s, 3.6 * s, PAL.darkBrown)
+	box(m, 1.5 * s, 1.5 * s, 0.2 * s, -2.5 * s, 3.4 * s, 3.6 * s, PAL.neonYellow)
+	box(m, 1.5 * s, 1.5 * s, 0.2 * s, 2.5 * s, 3.4 * s, 3.6 * s, PAL.neonYellow)
+	box(m, 3.4 * s, 0.9 * s, 0.2 * s, 0, 4.8 * s, 3.6 * s, PAL.neonYellow)
+	box(m, 1.1 * s, 3.4 * s, 1.1 * s, 2.6 * s, 7.8 * s, -2 * s, PAL.gray)
+	ball(m, 1.6 * s, 2.6 * s, 9.8 * s, -2 * s, PAL.lightGray, { transparency = 0.4 })
+	ball(m, 2.1 * s, 2.6 * s, 11 * s, -2 * s, PAL.lightGray, { transparency = 0.55 })
+end
+
+-- Кафе (двухэтажное)
+styles.house2 = function(m, s, c)
+	box(m, 9 * s, 5 * s, 8 * s, 0, 2.5 * s, 0, c or PAL.pink or Color3.fromRGB(255, 150, 175))
+	box(m, 7.5 * s, 4 * s, 6.5 * s, 0, 7 * s, 0, c or Color3.fromRGB(255, 170, 190))
+	box(m, 8.4 * s, 0.4 * s, 5.4 * s, 0, 9.4 * s, -1.4 * s, PAL.darkRed, { rot = { -30, 0, 0 } })
+	box(m, 8.4 * s, 0.4 * s, 5.4 * s, 0, 9.4 * s, 1.4 * s, PAL.darkRed, { rot = { 30, 0, 0 } })
+	box(m, 9.6 * s, 0.3 * s, 1.6 * s, 0, 4.5 * s, 4.4 * s, PAL.red, { rot = { -16, 0, 0 } })
+	box(m, 2 * s, 3.2 * s, 0.3 * s, 0, 1.6 * s, 4.1 * s, PAL.darkBrown)
+	box(m, 1.5 * s, 1.5 * s, 0.2 * s, -3 * s, 3 * s, 4.1 * s, PAL.neonCyan)
+	box(m, 1.5 * s, 1.5 * s, 0.2 * s, 3 * s, 3 * s, 4.1 * s, PAL.neonCyan)
+	box(m, 1.4 * s, 1.4 * s, 0.2 * s, -2 * s, 7.2 * s, 3.3 * s, PAL.neonYellow)
+	box(m, 1.4 * s, 1.4 * s, 0.2 * s, 2 * s, 7.2 * s, 3.3 * s, PAL.neonYellow)
+	box(m, 5 * s, 1.2 * s, 0.3 * s, 0, 8.6 * s, 3.3 * s, PAL.neonYellow)
+	ball(m, 1.4 * s, 0, 10.6 * s, 0, PAL.neonPink)
+end
+
+-- Фабрика
+styles.factory = function(m, s, c)
+	box(m, 14 * s, 7 * s, 10 * s, 0, 3.5 * s, 0, PAL.gray)
+	box(m, 8 * s, 3.5 * s, 6 * s, 0, 8.7 * s, 0, PAL.lightGray)
+	box(m, 14.4 * s, 0.6 * s, 10.4 * s, 0, 7.3 * s, 0, c or PAL.gold)
+	for _, sx in ipairs({ -4.5, 4.5 }) do
+		cyl(m, 6 * s, 1.7 * s, sx * s, 10.5 * s, -3 * s, PAL.darkGray, { vertical = true })
+		ball(m, 2 * s, sx * s, 14 * s, -3 * s, PAL.lightGray, { transparency = 0.5 })
+		ball(m, 2.6 * s, sx * s, 15.6 * s, -3 * s, PAL.lightGray, { transparency = 0.65 })
+	end
+	for i = -1, 1 do
+		box(m, 1.8 * s, 1.8 * s, 0.2 * s, i * 3.4 * s, 4.4 * s, 5.1 * s, PAL.neonCyan)
+	end
+	box(m, 3 * s, 3.6 * s, 0.3 * s, 0, 1.8 * s, 5.1 * s, PAL.darkGray)
+end
+
+-- Завод чипов (фабрика + силосы)
+styles.factorySilo = function(m, s, c)
+	box(m, 11 * s, 6.5 * s, 8 * s, -2 * s, 3.25 * s, 0, PAL.gray)
+	box(m, 11.4 * s, 0.6 * s, 8.4 * s, -2 * s, 6.8 * s, 0, c or PAL.neonOrange)
+	for _, sz in ipairs({ -2.2, 2.2 }) do
+		cyl(m, 9 * s, 2.8 * s, 6.5 * s, 4.5 * s, sz * s, PAL.lightGray, { vertical = true })
+		ball(m, 2.8 * s, 6.5 * s, 9.2 * s, sz * s, PAL.lightGray)
+	end
+	box(m, 2.4 * s, 1.1 * s, 1.1 * s, 4.4 * s, 7.4 * s, 0, PAL.darkGray)
+	for i = -1, 1 do
+		box(m, 1.6 * s, 1.6 * s, 0.2 * s, -2 + i * 3 * s, 4 * s, 4.1 * s, PAL.neonYellow)
+	end
+	box(m, 2.6 * s, 3.2 * s, 0.3 * s, -2 * s, 1.6 * s, 4.1 * s, PAL.darkGray)
+end
+
+-- Лаборатория мороженого (купол)
+styles.lab = function(m, s, c)
+	cyl(m, 1.3 * s, 10.4 * s, 0, 0.65 * s, 0, PAL.gray, { vertical = true })
+	ball(m, 8.4 * s, 0, 3.3 * s, 0, c or PAL.sky, { transparency = 0.35 })
+	cyl(m, 0.4 * s, 11 * s, 0, 1.2 * s, 0, PAL.neonCyan, { vertical = true, transparency = 0.2 })
+	for i = 0, 2 do
+		local a = i * 2.094
+		cyl(m, 3 * s, 0.7 * s, math.cos(a) * 4.4 * s, 4.6 * s, math.sin(a) * 4.4 * s, PAL.neonPink, { vertical = true, transparency = 0.25 })
+	end
+	cyl(m, 2.6 * s, 0.3 * s, 0, 7.6 * s, 0, PAL.darkGray, { vertical = true })
+	ball(m, 1 * s, 0, 9.2 * s, 0, PAL.neonPink)
+end
+
+-- Космодром
+styles.spaceport = function(m, s, c)
+	box(m, 14 * s, 1 * s, 14 * s, 0, 0.5 * s, 0, PAL.gray)
+	cyl(m, 0.3 * s, 10 * s, 0, 1.15 * s, 0, PAL.darkGray, { vertical = true })
+	box(m, 1 * s, 0.15 * s, 4.6 * s, -1.8 * s, 1.35 * s, 0, PAL.white)
+	box(m, 1 * s, 0.15 * s, 4.6 * s, 1.8 * s, 1.35 * s, 0, PAL.white)
+	box(m, 4.6 * s, 0.15 * s, 1.1 * s, 0, 1.35 * s, 0, PAL.white)
+	cyl(m, 9 * s, 2.7 * s, 0, 5.9 * s, 0, PAL.white, { vertical = true })
+	ball(m, 2.7 * s, 0, 10.6 * s, 0, PAL.red)
+	for i = 0, 2 do
+		local a = i * 2.094
+		box(m, 0.3 * s, 2.6 * s, 1.7 * s, math.sin(a) * 1.9 * s, 2.7 * s, math.cos(a) * 1.9 * s, PAL.red, { rot = { 0, math.deg(a), 0 } })
+	end
+	ball(m, 1.8 * s, 0, 1.7 * s, 0, PAL.neonOrange, { transparency = 0.35 })
+	ball(m, 1.2 * s, 0, 0.9 * s, 0, PAL.neonYellow, { transparency = 0.3 })
+end
+
+-- Ракета
+styles.rocket = function(m, s, c)
+	cyl(m, 12 * s, 3.3 * s, 0, 6.6 * s, 0, PAL.white, { vertical = true })
+	cyl(m, 0.9 * s, 3.4 * s, 0, 8.8 * s, 0, PAL.red, { vertical = true })
+	ball(m, 3.3 * s, 0, 12.9 * s, 0, PAL.red)
+	ball(m, 1.1 * s, 0, 9.4 * s, 1.7 * s, PAL.neonCyan)
+	for i = 0, 3 do
+		local a = i * 1.5708
+		box(m, 0.4 * s, 3 * s, 2 * s, math.sin(a) * 2.1 * s, 2.1 * s, math.cos(a) * 2.1 * s, PAL.red, { rot = { 0, math.deg(a), 0 } })
+	end
+	ball(m, 2.2 * s, 0, 0.9 * s, 0, PAL.neonOrange, { transparency = 0.35 })
+	ball(m, 1.5 * s, 0, 0.2 * s, 0, PAL.neonYellow, { transparency = 0.4 })
+end
+
+-- Орбитальная станция
+styles.station = function(m, s, c)
+	cyl(m, 11 * s, 4.2 * s, 0, 6 * s, 0, PAL.lightGray)
+	ball(m, 4.2 * s, 5.6 * s, 6 * s, 0, PAL.white)
+	for _, sx in ipairs({ -1, 1 }) do
+		box(m, 5 * s, 0.2 * s, 7 * s, sx * 8.4 * s, 6.4 * s, 0, PAL.neonCyan, { transparency = 0.3 })
+		box(m, 2.4 * s, 0.3 * s, 0.3 * s, sx * 5.6 * s, 6.2 * s, 0, PAL.darkGray)
+	end
+	ball(m, 2.2 * s, 0, 3.4 * s, 0, PAL.darkGray)
+	cyl(m, 3 * s, 0.3 * s, 0, 8.8 * s, 0, PAL.darkGray, { vertical = true })
+	ball(m, 1 * s, 0, 10.5 * s, 0, PAL.neonPink)
+	for i = 0, 2 do
+		local a = i * 2.094
+		ball(m, 1.1 * s, math.cos(a) * 3 * s, 6 * s + math.sin(a) * 3 * s, 0, PAL.neonYellow)
+	end
+end
+
+-- Лунная шахта
+styles.mine = function(m, s, c)
+	ball(m, 6 * s, 0, 1.3 * s, 0, PAL.rock)
+	ball(m, 4.4 * s, 3.8 * s, 1 * s, 2.6 * s, PAL.rock)
+	ball(m, 3.8 * s, -3.4 * s, 0.9 * s, -2.2 * s, PAL.lightGray)
+	box(m, 0.8 * s, 9 * s, 0.8 * s, -5.4 * s, 4.5 * s, 0, PAL.darkGray)
+	box(m, 7 * s, 0.7 * s, 0.7 * s, -2.2 * s, 8.8 * s, 0, PAL.darkGray)
+	box(m, 0.15 * s, 3.2 * s, 0.15 * s, 1.1 * s, 7.1 * s, 0, PAL.darkGray)
+	box(m, 1.1 * s, 1.1 * s, 1.1 * s, 1.1 * s, 5.2 * s, 0, PAL.gold)
+	for _, p in ipairs({ { 1.6, 1.4, 1.4 }, { -1.8, 1.2, 1.2 }, { 0.4, 1.2, -2.4 } }) do
+		ball(m, p[3] * s, p[1] * s, p[2] * s, p[4] and p[4] * s or 0, PAL.neonYellow)
+	end
+end
+
+-- Завод нано-бананов
+styles.lab2 = function(m, s, c)
+	cyl(m, 1.3 * s, 9.4 * s, 0, 0.65 * s, 0, PAL.darkGray, { vertical = true })
+	cyl(m, 6 * s, 3.2 * s, 0, 3.6 * s, 0, PAL.gray, { vertical = true })
+	ball(m, 3.6 * s, 0, 7.2 * s, 0, c or PAL.neonPurple, { transparency = 0.3 })
+	cyl(m, 0.3 * s, 10.2 * s, 0, 5.6 * s, 0, PAL.neonPurple, { vertical = true, transparency = 0.45 })
+	for i = 0, 4 do
+		local a = i * 1.2566
+		ball(m, 1.2 * s, math.cos(a) * 4.6 * s, 6.4 * s + math.sin(a) * 1.2 * s, math.sin(a) * 4.6 * s, PAL.neonPurple)
+	end
+	cyl(m, 3 * s, 0.25 * s, 0, 9.4 * s, 0, PAL.darkGray, { vertical = true })
+	ball(m, 1.1 * s, 0, 11.1 * s, 0, PAL.neonPink)
+end
+
+-- Дроны
+styles.drones = function(m, s, c)
+	box(m, 6 * s, 0.4 * s, 6 * s, 0, 0.2 * s, 0, PAL.darkGray)
+	box(m, 4 * s, 0.1 * s, 0.6 * s, 0, 0.45 * s, 0, PAL.neonCyan)
+	box(m, 0.6 * s, 0.1 * s, 4 * s, 0, 0.45 * s, 0, PAL.neonCyan)
+	local spots = { { 3.6, 5, 3.6 }, { -3.6, 5, -3.6 }, { 3.6, 5, -3.6 }, { -3.6, 5, 3.6 } }
+	for _, p in ipairs(spots) do
+		ball(m, 1.7 * s, p[1] * s, p[2] * s, p[3] * s, c or PAL.neonCyan)
+		ball(m, 0.9 * s, p[1] * s, (p[2] - 1) * s, p[3] * s, PAL.darkGray)
+		cyl(m, 0.15 * s, 2.6 * s, p[1] * s, (p[2] + 1) * s, p[3] * s, PAL.lightGray, { vertical = true })
+		box(m, 0.3 * s, 4.2 * s, 0.3 * s, p[1] * s, (p[2] - 3.1) * s, p[3] * s, PAL.neonCyan, { transparency = 0.75 })
+	end
+	ball(m, 2.4 * s, 0, 7.4 * s, 0, PAL.neonCyan)
+	cyl(m, 0.15 * s, 3.6 * s, 0, 8.6 * s, 0, PAL.lightGray, { vertical = true })
+	box(m, 0.4 * s, 6.4 * s, 0.4 * s, 0, 4 * s, 0, PAL.neonCyan, { transparency = 0.75 })
+end
+
+-- Реактор
+styles.reactor = function(m, s, c)
+	cyl(m, 1.7 * s, 7.4 * s, 0, 0.85 * s, 0, PAL.darkGray, { vertical = true })
+	ball(m, 6.8 * s, 0, 5 * s, 0, c or PAL.neonGreen, { transparency = 0.35 })
+	ball(m, 3.2 * s, 0, 5 * s, 0, PAL.white, { transparency = 0.15 })
+	for i = 0, 2 do
+		local a = i * 2.094
+		cyl(m, 5 * s, 0.7 * s, math.cos(a) * 3.9 * s, 3.6 * s, math.sin(a) * 3.9 * s, PAL.neonOrange, { vertical = true })
+		ball(m, 1.1 * s, math.cos(a) * 3.9 * s, 6.3 * s, math.sin(a) * 3.9 * s, PAL.neonOrange)
+	end
+	cyl(m, 0.4 * s, 7.6 * s, 0, 8 * s, 0, PAL.gray, { vertical = true })
+	cyl(m, 2.8 * s, 0.3 * s, 0, 9.6 * s, 0, PAL.darkGray, { vertical = true })
+	ball(m, 1.1 * s, 0, 11.3 * s, 0, PAL.red)
+end
+
+-- Подводная ферма
+styles.sub = function(m, s, c)
+	cyl(m, 0.5 * s, 13.5 * s, 0, 0.25 * s, 0, PAL.water, { vertical = true, transparency = 0.45 })
+	cyl(m, 8.8 * s, 3.5 * s, 0, 2.6 * s, 0, c or PAL.yellow)
+	box(m, 1.7 * s, 1.7 * s, 1.7 * s, 0.6 * s, 4.9 * s, 0, PAL.darkGray)
+	cyl(m, 1.3 * s, 0.4 * s, 1.1 * s, 6.2 * s, 0, PAL.darkGray, { vertical = true })
+	for _, x in ipairs({ -2.6, 0, 2.6 }) do
+		ball(m, 1 * s, x, 2.9 * s, 1.6 * s, PAL.neonCyan)
+	end
+	cyl(m, 0.3 * s, 2.3 * s, -4.5 * s, 2.6 * s, 0, PAL.darkGray)
+	box(m, 0.4 * s, 1.4 * s, 2.6 * s, -4.2 * s, 2.6 * s, 0, PAL.darkGray)
+	box(m, 0.4 * s, 1.4 * s, 2.6 * s, 4.2 * s, 1.6 * s, 0, PAL.yellow, { rot = { 0, 0, 20 } })
+end
+
+-- Вулкан
+styles.volcano = function(m, s, c)
+	cyl(m, 2.6 * s, 11.5 * s, 0, 1.3 * s, 0, Color3.fromRGB(86, 58, 42), { vertical = true })
+	cyl(m, 2.6 * s, 8.6 * s, 0, 3.9 * s, 0, Color3.fromRGB(96, 64, 46), { vertical = true })
+	cyl(m, 2.6 * s, 6 * s, 0, 6.5 * s, 0, Color3.fromRGB(76, 52, 40), { vertical = true })
+	cyl(m, 0.4 * s, 4 * s, 0, 7.9 * s, 0, PAL.neonOrange, { vertical = true, transparency = 0.15 })
+	ball(m, 1.7 * s, 0.5 * s, 8.4 * s, 0, PAL.neonOrange, { transparency = 0.3 })
+	ball(m, 1.3 * s, -0.7 * s, 8.9 * s, 0.4 * s, PAL.neonYellow, { transparency = 0.35 })
+	box(m, 0.9 * s, 5 * s, 0.3 * s, 3.6 * s, 4 * s, 0, PAL.neonOrange, { transparency = 0.25, rot = { 0, 0, 14 } })
+	box(m, 0.8 * s, 4.4 * s, 0.3 * s, -2.6 * s, 4.2 * s, 2.6 * s, PAL.neonOrange, { transparency = 0.25, rot = { 0, 45, -12 } })
+	ball(m, 2.4 * s, 0, 10.6 * s, 0, PAL.lightGray, { transparency = 0.55 })
+	ball(m, 3.2 * s, 0, 12.4 * s, 0, PAL.lightGray, { transparency = 0.7 })
+end
+
+-- Инкубатор драконов
+styles.egg = function(m, s, c)
+	cyl(m, 1.1 * s, 9.5 * s, 0, 0.55 * s, 0, PAL.darkBrown, { vertical = true })
+	cyl(m, 0.7 * s, 10.4 * s, 0, 1.2 * s, 0, PAL.brown, { vertical = true })
+	ball(m, 4.8 * s, 0, 3.5 * s, 0, PAL.white)
+	ball(m, 3.6 * s, 0, 5 * s, 0, PAL.white)
+	box(m, 0.35 * s, 1.8 * s, 0.35 * s, 1.3 * s, 5.4 * s, 1.1 * s, PAL.neonGreen, { rot = { 0, 30, 24 } })
+	box(m, 0.3 * s, 1.3 * s, 0.3 * s, -1 * s, 4.9 * s, 1.4 * s, PAL.neonGreen, { rot = { 15, -20, -30 } })
+	ball(m, 2.2 * s, 3.4 * s, 2.3 * s, 1.6 * s, c or PAL.neonYellow)
+	ball(m, 2 * s, -3.2 * s, 2.1 * s, -1.4 * s, PAL.white)
+	cyl(m, 0.25 * s, 8 * s, 0, 0.35 * s, 0, PAL.neonGreen, { vertical = true, transparency = 0.55 })
+end
+
+-- Кристаллическая ферма
+local function buildCrystal(m, s, c)
+	cyl(m, 1.5 * s, 8.5 * s, 0, 0.75 * s, 0, PAL.rock, { vertical = true })
+	ball(m, 5.4 * s, 0, 1.4 * s, 0, PAL.darkGray)
+	local spikes = { 0, 1.1, 2.2, 3.3, 4.4 }
+	for _, a in ipairs(spikes) do
+		box(m, 1 * s, 5 * s, 1 * s, math.cos(a) * 2.1 * s, 3 * s, math.sin(a) * 2.1 * s, c or PAL.neonCyan, { rot = { 0, math.deg(a), 26 }, material = Enum.Material.Neon })
+	end
+	box(m, 1.3 * s, 7.4 * s, 1.3 * s, 0, 4.4 * s, 0, c or PAL.neonCyan, { rot = { 0, 0, 8 }, material = Enum.Material.Neon })
+	ball(m, 1.3 * s, 2.6 * s, 1.6 * s, -2.2 * s, PAL.neonYellow)
+end
+styles.crystal = buildCrystal
+styles.crystalBig = function(m, s, c)
+	buildCrystal(m, s * 1.5, c or PAL.neonPink)
+end
+
+-- Телепортёр
+styles.portalGate = function(m, s, c)
+	cyl(m, 1.1 * s, 11.5 * s, 0, 0.55 * s, 0, PAL.gray, { vertical = true })
+	for i = 0, 7 do
+		local a = i * 0.7854
+		box(m, 1.5 * s, 2.7 * s, 0.9 * s, math.cos(a) * 4.3 * s, 5.4 * s + math.sin(a) * 4.3 * s, 0, c or PAL.neonPurple, { rot = { 0, 0, math.deg(a) + 90 }, material = Enum.Material.Neon })
+	end
+	add(m, {
+		size = Vector3.new(0.35 * s, 7.9 * s, 7.9 * s), pos = { 0, 5.4 * s, 0 }, rot = { 0, 90, 0 },
+		color = PAL.neonPurple, shape = PartType.Cylinder, transparency = 0.5, material = Enum.Material.Neon,
+	})
+	box(m, 2.4 * s, 1.3 * s, 3.2 * s, -4.3 * s, 0.65 * s, 0, PAL.darkGray)
+	box(m, 2.4 * s, 1.3 * s, 3.2 * s, 4.3 * s, 0.65 * s, 0, PAL.darkGray)
+	for i = 0, 2 do
+		local a = i * 2.094
+		ball(m, 1 * s, math.cos(a) * 4.3 * s, 5.4 * s + math.sin(a) * 4.3 * s, 0.6 * s, PAL.neonPink)
+	end
+end
+
+-- Небоскрёб / банк
+styles.tower = function(m, s, c)
+	box(m, 7.5 * s, 7 * s, 7.5 * s, 0, 3.5 * s, 0, PAL.gray)
+	box(m, 6 * s, 5 * s, 6 * s, 0, 9.5 * s, 0, PAL.lightGray)
+	box(m, 4.5 * s, 4 * s, 4.5 * s, 0, 14 * s, 0, PAL.gray)
+	box(m, 0.8 * s, 5.4 * s, 0.2 * s, -2 * s, 3.6 * s, 3.8 * s, PAL.neonCyan, { transparency = 0.25 })
+	box(m, 0.8 * s, 5.4 * s, 0.2 * s, 0, 3.6 * s, 3.8 * s, PAL.neonCyan, { transparency = 0.25 })
+	box(m, 0.8 * s, 5.4 * s, 0.2 * s, 2 * s, 3.6 * s, 3.8 * s, PAL.neonCyan, { transparency = 0.25 })
+	box(m, 0.7 * s, 3.8 * s, 0.2 * s, -1.4 * s, 9.6 * s, 3.1 * s, PAL.neonCyan, { transparency = 0.25 })
+	box(m, 0.7 * s, 3.8 * s, 0.2 * s, 1.4 * s, 9.6 * s, 3.1 * s, PAL.neonCyan, { transparency = 0.25 })
+	box(m, 0.6 * s, 2.8 * s, 0.2 * s, 0, 14 * s, 2.3 * s, PAL.neonYellow, { transparency = 0.2 })
+	cyl(m, 0.7 * s, 5.2 * s, 0, 16.4 * s, 0, c or PAL.gold, { vertical = true })
+	cyl(m, 4 * s, 0.3 * s, 0, 18.7 * s, 0, PAL.darkGray, { vertical = true })
+	ball(m, 1 * s, 0, 21 * s, 0, PAL.neonOrange)
+end
+
+-- Дворец
+styles.palace = function(m, s, c)
+	box(m, 12 * s, 6 * s, 8 * s, 0, 3 * s, 0, PAL.white)
+	box(m, 12.8 * s, 0.4 * s, 5.6 * s, 0, 6.8 * s, -1.5 * s, c or PAL.gold, { rot = { -28, 0, 0 } })
+	box(m, 12.8 * s, 0.4 * s, 5.6 * s, 0, 6.8 * s, 1.5 * s, c or PAL.gold, { rot = { 28, 0, 0 } })
+	for _, sx in ipairs({ -5.4, 5.4 }) do
+		for _, sz in ipairs({ -3.4, 3.4 }) do
+			cyl(m, 9 * s, 2.3 * s, sx * s, 4.5 * s, sz * s, PAL.white, { vertical = true })
+			ball(m, 2.4 * s, sx * s, 9.4 * s, sz * s, c or PAL.gold)
+		end
+	end
+	ball(m, 4.6 * s, 0, 7.6 * s, 0, c or PAL.gold)
+	for i = -2, 2 do
+		cyl(m, 4 * s, 0.6 * s, i * 1.4 * s, 2 * s, 4.3 * s, PAL.lightGray, { vertical = true })
+	end
+	box(m, 2.6 * s, 3.6 * s, 0.3 * s, 0, 1.8 * s, 4.1 * s, PAL.red)
+	ball(m, 1 * s, 0, 10.9 * s, 0, PAL.neonYellow)
+end
+
+-- Чёрная дыра
+styles.blackhole = function(m, s, c)
+	cyl(m, 1.6 * s, 3.4 * s, 0, 0.8 * s, 0, PAL.darkGray, { vertical = true })
+	cyl(m, 5 * s, 0.7 * s, 0, 4 * s, 0, PAL.darkGray, { vertical = true })
+	ball(m, 7.2 * s, 0, 7.6 * s, 0, Color3.fromRGB(14, 14, 26))
+	cyl(m, 0.4 * s, 12.4 * s, 0, 7.6 * s, 0, c or PAL.neonOrange, { vertical = true, transparency = 0.35, material = Enum.Material.Neon })
+	add(m, {
+		size = Vector3.new(0.3 * s, 10.4 * s, 10.4 * s), pos = { 0, 7.6 * s, 0 }, rot = { 20, 0, 0 },
+		color = PAL.neonYellow, shape = PartType.Cylinder, transparency = 0.5, material = Enum.Material.Neon,
+	})
+	for i = 0, 2 do
+		local a = i * 2.094
+		ball(m, 1.1 * s, math.cos(a) * 6.4 * s, 7.6 * s, math.sin(a) * 6.4 * s, PAL.neonOrange)
+	end
+end
+
+-- Вечный сад
+styles.eternal = function(m, s, c)
+	cyl(m, 0.6 * s, 10.5 * s, 0, 0.3 * s, 0, PAL.neonGreen, { vertical = true, transparency = 0.5, material = Enum.Material.Neon })
+	cyl(m, 6 * s, 1.3 * s, 0, 3.3 * s, 0, PAL.neonOrange, { vertical = true, transparency = 0.2, material = Enum.Material.Neon })
+	ball(m, 4.8 * s, 0, 7.2 * s, 0, PAL.neonCyan, { transparency = 0.25, material = Enum.Material.Neon })
+	ball(m, 3.6 * s, 1.6 * s, 6 * s, 1.2 * s, PAL.neonGreen, { transparency = 0.25, material = Enum.Material.Neon })
+	ball(m, 3.4 * s, -1.8 * s, 6.4 * s, -1 * s, c or PAL.neonYellow, { transparency = 0.3, material = Enum.Material.Neon })
+	for i = 0, 3 do
+		local a = i * 1.5708
+		ball(m, 1 * s, math.cos(a) * 4.8 * s, 3 + (i % 2) * 3.4, math.sin(a) * 4.8 * s, PAL.neonCyan, { material = Enum.Material.Neon })
+	end
+	for i = 0, 2 do
+		local a = i * 2.094
+		box(m, 3.6 * s, 0.4 * s, 0.8 * s, math.cos(a) * 1.8 * s, 0.3 * s, math.sin(a) * 1.8 * s, PAL.darkBrown, { rot = { 0, math.deg(a), 0 } })
+	end
+end
+
+-- Трон
+styles.throne = function(m, s, c)
+	box(m, 7.5 * s, 0.6 * s, 5.5 * s, 0, 0.3 * s, 0, PAL.dimGold)
+	box(m, 6 * s, 0.6 * s, 4.4 * s, 0, 0.9 * s, 0, PAL.gold)
+	box(m, 4.6 * s, 0.6 * s, 3.4 * s, 0, 1.5 * s, 0, PAL.gold)
+	box(m, 3.6 * s, 1 * s, 2.8 * s, 0, 2.3 * s, 0, PAL.gold)
+	box(m, 3.1 * s, 0.5 * s, 2.3 * s, 0, 3.05 * s, 0, PAL.red)
+	box(m, 3.8 * s, 5.6 * s, 0.7 * s, 0, 5.4 * s, -1.2 * s, c or PAL.gold)
+	box(m, 3.2 * s, 4.6 * s, 0.3 * s, 0, 5.4 * s, -0.85 * s, PAL.red)
+	box(m, 0.6 * s, 1.7 * s, 2.5 * s, -1.9 * s, 3.5 * s, 0, PAL.gold)
+	box(m, 0.6 * s, 1.7 * s, 2.5 * s, 1.9 * s, 3.5 * s, 0, PAL.gold)
+	for i = -2, 2 do
+		ball(m, 0.8 * s, i * 0.8 * s, 8.5 * s + (i % 2 == 0 and 0.3 or 0), -1.2 * s, PAL.gold)
+	end
+	ball(m, 1.1 * s, 0, 9.4 * s, -1.2 * s, PAL.neonYellow, { material = Enum.Material.Neon })
+end
+
+-- =====================================================================
+-- ПОСТРОЙКИ ТЕРРИТОРИИ
+-- =====================================================================
+
+-- Дорожка (специальная: от входа к участку)
+styles.path = function(m, s, c)
+	local z = 76
+	while z >= -16 do
+		box(m, 6, 0.16, 4, 0, 0.08, z, Color3.fromRGB(214, 208, 192), { material = Enum.Material.Concrete })
+		z = z - 4.4
+	end
+end
+
+-- Забор по периметру (специальный)
+styles.fence = function(m, s, c)
+	local col = PAL.darkBrown
+	local half = 78
+	-- задняя и боковые секции
+	box(m, 156, 0.4, 0.4, 0, 1.4, -half, col)
+	box(m, 156, 0.4, 0.4, 0, 3.2, -half, col)
+	box(m, 0.4, 0.4, 156, -half, 1.4, 0, col)
+	box(m, 0.4, 0.4, 156, -half, 3.2, 0, col)
+	box(m, 0.4, 0.4, 156, half, 1.4, 0, col)
+	box(m, 0.4, 0.4, 156, half, 3.2, 0, col)
+	-- передняя (с проходом по центру)
+	box(m, 68, 0.4, 0.4, -44, 1.4, half, col)
+	box(m, 68, 0.4, 0.4, 44, 1.4, half, col)
+	box(m, 68, 0.4, 0.4, -44, 3.2, half, col)
+	box(m, 68, 0.4, 0.4, 44, 3.2, half, col)
+	-- столбики
+	for x = -78, 78, 16 do
+		if math.abs(x) > 12 then
+			box(m, 0.7, 4.2, 0.7, x, 2.1, half, col)
+		end
+		box(m, 0.7, 4.2, 0.7, x, 2.1, -half, col)
+	end
+	for z2 = -62, 62, 16 do
+		box(m, 0.7, 4.2, 0.7, -half, 2.1, z2, col)
+		box(m, 0.7, 4.2, 0.7, half, 2.1, z2, col)
+	end
+end
+
+-- Ворота (специальные)
+styles.gate = function(m, s, c)
+	box(m, 1.4, 7.2, 1.4, -10.5, 3.6, 78, PAL.white)
+	box(m, 1.4, 7.2, 1.4, 10.5, 3.6, 78, PAL.white)
+	box(m, 23.4, 1.1, 1.1, 0, 7.6, 78, PAL.white)
+	local banner = box(m, 17, 3.2, 0.5, 0, 9.6, 78, PAL.gold)
+	surfaceText(banner, "БАНАНОВАЯ ФАБРИКА", Color3.fromRGB(70, 45, 10))
+	box(m, 2.4, 1.4, 0.15, -11.5, 6.4, 78, PAL.red)
+	box(m, 2.4, 1.4, 0.15, 11.5, 6.4, 78, PAL.red)
+end
+
+-- Фонари (специальные)
+styles.lamp = function(m, s, c)
+	for _, x in ipairs({ -72, 72 }) do
+		for _, z in ipairs({ -72, 72 }) do
+			cyl(m, 5.2, 0.45, x, 2.6, z, PAL.darkGray, { vertical = true })
+			cyl(m, 0.5, 1.5, x, 0.25, z, PAL.darkGray, { vertical = true })
+			ball(m, 1.5, x, 5.6, z, PAL.neonOrange, { material = Enum.Material.Neon })
+		end
+	end
+end
+
+-- Клумбы (специальные)
+styles.flowers = function(m, s, c)
+	local spots = { { -14, 60 }, { 14, 60 }, { -14, 36 }, { 14, 36 }, { -14, 12 }, { 14, 12 } }
+	local petals = { PAL.neonPink, PAL.neonYellow, PAL.red, PAL.white }
+	for _, p in ipairs(spots) do
+		cyl(m, 0.9, 3.6, p[1], 0.45, p[2], PAL.green, { vertical = true })
+		for i = 1, 4 do
+			local a = i * 1.5708
+			ball(m, 1.1, p[1] + math.cos(a) * 1, 1.1, p[2] + math.sin(a) * 1, petals[i])
+		end
+		ball(m, 1, p[1], 1.5, p[2], PAL.neonYellow)
+	end
+end
+
+-- Скамейки
+styles.bench = function(m, s, c)
+	box(m, 4.2, 0.4, 1.5, 0, 1.3, 0, PAL.wood)
+	box(m, 4.2, 1.5, 0.3, 0, 2.2, -0.65, PAL.wood, { rot = { -10, 0, 0 } })
+	for _, sx in ipairs({ -1.7, 1.7 }) do
+		for _, sz in ipairs({ -0.5, 0.5 }) do
+			box(m, 0.35, 1.3, 0.35, sx, 0.65, sz, PAL.darkGray)
+		end
+	end
+end
+
+-- Почтовый ящик
+styles.mailbox = function(m, s, c)
+	cyl(m, 3.2, 0.45, 0, 1.6, 0, PAL.darkGray, { vertical = true })
+	box(m, 1.9, 1.3, 1.4, 0, 3.7, 0, PAL.red)
+	box(m, 2.1, 0.3, 1.6, 0, 4.45, 0, PAL.darkRed)
+	box(m, 0.15, 0.9, 0.7, 1.1, 4.5, 0, PAL.neonYellow)
+end
+
+-- Декоративные деревья
+styles.trees = function(m, s, c)
+	local spots = { { 0, 0, 1 }, { 2.8, -2.4, 0.85 }, { -3, 1.9, 0.9 } }
+	for _, p in ipairs(spots) do
+		local sc = p[3]
+		cyl(m, 4.2 * sc, 1 * sc, p[1], 2.1 * sc, p[2], PAL.brown, { vertical = true })
+		ball(m, 4.6 * sc, p[1], 4.9 * sc, p[2], PAL.green)
+		ball(m, 3.2 * sc, p[1] + 1.4 * sc, 5.8 * sc, p[2] - 1 * sc, PAL.darkGreen)
+	end
+end
+
+-- Фонтан
+styles.fountain = function(m, s, c)
+	cyl(m, 1.5, 11.4, 0, 0.75, 0, Color3.fromRGB(176, 176, 182), { vertical = true })
+	cyl(m, 0.9, 10.2, 0, 1.6, 0, PAL.water, { vertical = true, transparency = 0.4 })
+	cyl(m, 2.6, 2, 0, 2.8, 0, Color3.fromRGB(176, 176, 182), { vertical = true })
+	cyl(m, 0.5, 4.8, 0, 4.2, 0, Color3.fromRGB(176, 176, 182), { vertical = true })
+	ball(m, 1.8, 0, 5.3, 0, PAL.water, { transparency = 0.15 })
+	for i = 0, 3 do
+		local a = i * 1.5708
+		ball(m, 1.2, math.cos(a) * 4.2, 2, math.sin(a) * 4.2, PAL.neonCyan, { transparency = 0.35 })
+	end
+end
+
+-- Сарай
+styles.shed = function(m, s, c)
+	box(m, 6.4, 4.6, 5.2, 0, 2.3, 0, PAL.wood)
+	box(m, 7.2, 0.4, 3.8, 0, 5.3, -1.1, PAL.darkRed, { rot = { -30, 0, 0 } })
+	box(m, 7.2, 0.4, 3.8, 0, 5.3, 1.1, PAL.darkRed, { rot = { 30, 0, 0 } })
+	box(m, 1.7, 2.9, 0.3, -1.2, 1.45, 2.7, PAL.darkBrown)
+	box(m, 1.3, 1.3, 0.2, 1.6, 3, 2.7, PAL.neonYellow)
+end
+
+-- Силос
+styles.silo = function(m, s, c)
+	for _, sx in ipairs({ -2.2, 2.2 }) do
+		cyl(m, 10, 3.2, sx, 5, 0, PAL.lightGray, { vertical = true })
+		ball(m, 3.2, sx, 10.2, 0, PAL.lightGray)
+		cyl(m, 0.5, 3.8, sx, 0.25, 0, PAL.gray, { vertical = true })
+	end
+	box(m, 2.4, 1.2, 1.2, 0, 7.6, 0, PAL.darkGray)
+	box(m, 0.5, 8, 0.15, 4.4, 4.4, 0, PAL.darkGray)
+	for y = 2, 7, 1.4 do
+		box(m, 0.15, 0.15, 1, 4.4, y, 0, PAL.darkGray)
+	end
+end
+
+-- Конвейер
+styles.conveyor = function(m, s, c)
+	box(m, 3.6, 0.5, 16.5, 0, 1.6, 0, PAL.darkGray)
+	local z = -7
+	while z <= 7 do
+		cyl(m, 3.8, 0.6, 0, 2.15, z, PAL.gray)
+		z = z + 2
+	end
+	box(m, 0.3, 0.7, 16.5, -1.8, 2.2, 0, c or PAL.gold)
+	box(m, 0.3, 0.7, 16.5, 1.8, 2.2, 0, c or PAL.gold)
+	for _, sx in ipairs({ -1.4, 1.4 }) do
+		for _, lz in ipairs({ -6.5, 0, 6.5 }) do
+			box(m, 0.45, 1.6, 0.45, sx, 0.8, lz, PAL.darkGray)
+		end
+	end
+	box(m, 2.4, 0.12, 14, 0, 2.5, 0, PAL.neonGreen, { transparency = 0.6 })
+end
+
+-- Офис
+styles.office = function(m, s, c)
+	box(m, 9.4, 8.2, 7.4, 0, 4.1, 0, Color3.fromRGB(224, 227, 234))
+	box(m, 8.6, 6, 0.2, 0, 4.2, 3.7, PAL.neonCyan, { transparency = 0.5 })
+	box(m, 0.2, 6, 6.6, 4.8, 4.2, 0, PAL.neonCyan, { transparency = 0.5 })
+	box(m, 1.9, 3.2, 0.25, -2.6, 1.6, 3.8, PAL.darkGray)
+	box(m, 10, 0.5, 8, 0, 8.5, 0, PAL.darkGray)
+	local sign = box(m, 5.4, 1.1, 0.2, 1.2, 7.4, 3.8, PAL.gold)
+	surfaceText(sign, "BANANA HQ", Color3.fromRGB(50, 35, 5))
+	cyl(m, 2.4, 0.25, -4, 9.9, 0, PAL.darkGray, { vertical = true })
+	ball(m, 0.8, -4, 11.3, 0, PAL.neonPink)
+end
+
+-- Статуя Банана
+styles.statue = function(m, s, c)
+	box(m, 5.2, 1.7, 5.2, 0, 0.85, 0, Color3.fromRGB(172, 172, 178))
+	box(m, 3.8, 1.3, 3.8, 0, 2.3, 0, Color3.fromRGB(196, 196, 202))
+	-- банан-полумесец
+	local R = 2.7
+	local cy = 7.7
+	for i = 0, 4 do
+		local a = math.rad(-64 + i * 32)
+		local x = math.sin(a) * R
+		local y = cy - math.cos(a) * R
+		cyl(m, 1.9, 1.05, x, y, 0, c or PAL.gold, { rot = { 0, 0, math.deg(a) } })
+	end
+	cyl(m, 0.9, 0.7, math.sin(math.rad(-72)) * R, cy - math.cos(math.rad(-72)) * R, 0, PAL.darkGreen, { rot = { 0, 0, -72 } })
+	for i = -1, 1 do
+		ball(m, 0.9, i * 1.5, 3.3, 1.4, PAL.neonYellow)
+	end
+end
+
+-- Бассейн
+styles.pool = function(m, s, c)
+	box(m, 13.4, 0.9, 9.4, 0, 0.45, 0, Color3.fromRGB(196, 196, 202))
+	box(m, 11.8, 0.7, 7.8, 0, 0.7, 0, PAL.water, { transparency = 0.4 })
+	box(m, 11.2, 0.3, 7.2, 0, 0.5, 0, Color3.fromRGB(60, 130, 210), { transparency = 0.3 })
+	for _, x in ipairs({ 3.7, 5 }) do
+		cyl(m, 1.9, 0.28, x, 1.5, 4.4, PAL.white, { vertical = true })
+	end
+	box(m, 1.3, 0.16, 0.16, 4.35, 1.3, 4.4, PAL.white)
+	box(m, 1.3, 0.16, 0.16, 4.35, 2, 4.4, PAL.white)
+	ball(m, 1.8, -3.6, 1.5, 1, PAL.neonOrange)
+end
+
+-- Гелипорт
+styles.helipad = function(m, s, c)
+	cyl(m, 0.55, 15.4, 0, 0.28, 0, Color3.fromRGB(74, 74, 82), { vertical = true })
+	cyl(m, 0.1, 14.2, 0, 0.58, 0, PAL.lightGray, { vertical = true })
+	box(m, 1.5, 0.15, 5.8, -2, 0.68, 0, PAL.white)
+	box(m, 1.5, 0.15, 5.8, 2, 0.68, 0, PAL.white)
+	box(m, 5.6, 0.15, 1.5, 0, 0.68, 0, PAL.white)
+	for i = 0, 7 do
+		local a = i * 0.7854
+		ball(m, 0.7, math.cos(a) * 7.2, 0.7, math.sin(a) * 7.2, PAL.neonOrange, { material = Enum.Material.Neon })
+	end
+end
+
+-- Биллборд
+styles.billboard = function(m, s, c)
+	for _, x in ipairs({ -4.6, 4.6 }) do
+		cyl(m, 9.4, 0.75, x, 4.7, 0, PAL.darkGray, { vertical = true })
+	end
+	local panel = box(m, 13.4, 6.8, 0.6, 0, 11, 0, PAL.white)
+	box(m, 14, 0.5, 0.7, 0, 14.6, 0, c or PAL.gold)
+	box(m, 14, 0.5, 0.7, 0, 7.4, 0, c or PAL.gold)
+	box(m, 0.5, 7.6, 0.7, -7, 11, 0, c or PAL.gold)
+	box(m, 0.5, 7.6, 0.7, 7, 11, 0, c or PAL.gold)
+	surfaceText(panel, "ЕШЬ БАНАНЫ!", Color3.fromRGB(40, 140, 60))
+end
+
+-- Робо-сад
+styles.roboGarden = function(m, s, c)
+	box(m, 11.4, 0.5, 8.4, 0, 0.25, 0, Color3.fromRGB(96, 172, 92))
+	local spots = { { -3.4, -1.8 }, { 0, 2.4 }, { 3.4, -1.4 } }
+	for _, p in ipairs(spots) do
+		cyl(m, 2.8, 0.55, p[1], 1.6, p[2], PAL.gray, { vertical = true })
+		ball(m, 2.6, p[1], 3.5, p[2], PAL.neonGreen, { material = Enum.Material.Neon })
+		ball(m, 0.9, p[1] - 0.9, 0.7, p[2], PAL.darkGray)
+		ball(m, 0.9, p[1] + 0.9, 0.7, p[2], PAL.darkGray)
+	end
+	box(m, 1.6, 1.2, 1.2, 3.6, 1.1, 2.9, PAL.lightGray)
+	ball(m, 1.1, 3.6, 2.3, 2.9, PAL.neonCyan)
+	box(m, 1, 0.2, 0.2, 2.8, 1.5, 2.9, PAL.gray)
+	box(m, 1, 0.2, 0.2, 4.4, 1.5, 2.9, PAL.gray)
+	cyl(m, 0.7, 0.16, 3.6, 3.1, 2.9, PAL.darkGray, { vertical = true })
+	ball(m, 0.4, 3.6, 3.6, 2.9, PAL.red)
+end
+
+-- Золотой монумент
+styles.monument = function(m, s, c)
+	box(m, 7.2, 1.5, 7.2, 0, 0.75, 0, PAL.dimGold)
+	box(m, 5.2, 1.1, 5.2, 0, 2, 0, PAL.gold)
+	cyl(m, 9.4, 1.9, 0, 7.2, 0, PAL.gold, { vertical = true })
+	cyl(m, 0.9, 2.8, 0, 12.3, 0, PAL.dimGold, { vertical = true })
+	ball(m, 3.4, 0, 14.4, 0, PAL.gold)
+	ball(m, 2.1, 0, 14.4, 0, PAL.neonYellow, { transparency = 0.35, material = Enum.Material.Neon })
+	for i = 0, 3 do
+		local a = i * 1.5708 + 0.7854
+		ball(m, 1, math.cos(a) * 2.6, 3.1, math.sin(a) * 2.6, PAL.neonYellow)
+	end
+end
+
+-- Портал бананов (большой)
+styles.portalBig = function(m, s, c)
+	local sc = s * 1.35
+	styles.portalGate(m, sc, c or PAL.neonPink)
+end
+
+-- Космопорт (большой)
+styles.spaceportBig = function(m, s, c)
+	local sc = s * 1.3
+	styles.spaceport(m, sc, c or PAL.neonCyan)
+end
+
+-- =====================================================================
+-- Публичное API
+-- =====================================================================
+-- opts: { scale = число, color = Color3, name = string }
+function Models.build(styleName, opts)
+	opts = opts or {}
+	local m = Instance.new("Model")
+	m.Name = opts.name or styleName
+	local gen = styles[styleName]
+	if gen then
+		gen(m, opts.scale or 1, opts.color)
+	else
+		-- неизвестный стиль — простая заглушка, чтобы ничего не падало
+		box(m, 4, 4, 4, 0, 2, 0, PAL.gray)
+	end
+	return m
+end
+
+Models.Palette = PAL
+
+return Models
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="15">
+					<Properties>
+						<string name="Name">Economy</string>
+						<ProtectedString name="Source"><![CDATA[-- Economy: расчёт дохода, покупки, перерождения, авто-менеджер.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Config = require(ReplicatedStorage.Config.GameConfig)
+
+local Economy = {}
+
+-- =====================================================================
+-- Стоимости
+-- =====================================================================
+local function discountMult(session)
+	local lvl = session.data.rpUp.discount or 0
+	return math.max(0.5, 1 - 0.04 * lvl)
+end
+
+-- Стоимость улучшения метода с текущего уровня
+function Economy.methodUpgradeCost(session, def)
+	local level = session.data.methods[def.id] or 0
+	if level < 1 then
+		return nil
+	end
+	return math.floor(def.costBase * (def.growth ^ (level - 1)) * discountMult(session))
+end
+
+function Economy.methodUnlockCost(session, def)
+	return math.floor(def.unlock * discountMult(session))
+end
+
+function Economy.buildCost(session, def)
+	return math.floor(def.cost * discountMult(session))
+end
+
+function Economy.rpUpgradeCost(def, level)
+	return math.floor(def.baseCost * (def.growth ^ level))
+end
+
+function Economy.rebirthRequirement(rebirths)
+	return math.floor(Config.Rebirth.Base * (Config.Rebirth.Growth ^ rebirths))
+end
+
+-- =====================================================================
+-- Множители дохода
+-- =====================================================================
+function Economy.buildMultiplier(session)
+	local mult = 0
+	for id in pairs(session.data.builds) do
+		local def = Config.Builds[id]
+		if def then
+			mult = mult + def.incomeMult
+		end
+	end
+	return mult
+end
+
+function Economy.friendMultiplier(session)
+	local perFriend = Config.Friend.IncomePerFriend + 0.05 * (session.data.rpUp.friend or 0)
+	local count = math.min(session.friendCount or 0, Config.Friend.MaxFriends)
+	return 1 + count * perFriend
+end
+
+function Economy.computeIncome(session)
+	local d = session.data
+	local base = 0
+	for _, def in ipairs(Config.MethodList) do
+		local lvl = d.methods[def.id]
+		if lvl then
+			base = base + def.income * lvl
+		end
+	end
+	local mult = 1 + 0.25 * (d.rpUp.income or 0)
+	mult = mult * (1 + Economy.buildMultiplier(session))
+	mult = mult * Economy.friendMultiplier(session)
+	if session.passes and session.passes.double_income then
+		mult = mult * 2
+	end
+	if session.passes and session.passes.vip then
+		mult = mult * 1.15
+	end
+	session.incomeBase = base
+	session.income = base * mult
+	return session.income
+end
+
+-- =====================================================================
+-- Оффлайн-заработок (при загрузке данных)
+-- =====================================================================
+function Economy.grantOffline(session)
+	local d = session.data
+	local lastSeen = d.lastSeen
+	if not lastSeen or lastSeen <= 0 then
+		return 0
+	end
+	local elapsed = os.time() - lastSeen
+	if elapsed < 60 then
+		return 0
+	end
+	local hours = math.min(24, Config.Offline.MaxHours + 3 * (d.rpUp.offlineHours or 0))
+	local secs = math.min(elapsed, hours * 3600)
+	local rate = math.min(1, Config.Offline.Rate + 0.12 * (d.rpUp.offlineRate or 0))
+	if session.passes and session.passes.double_offline then
+		rate = math.min(2, rate * 2)
+	end
+	local amount = math.floor(session.income * secs * rate)
+	if amount <= 0 then
+		return 0
+	end
+	d.money = d.money + amount
+	d.earnedRun = d.earnedRun + amount
+	d.earnedTotal = d.earnedTotal + amount
+	return amount
+end
+
+-- =====================================================================
+-- Покупки
+-- =====================================================================
+local function spend(session, amount)
+	session.data.money = session.data.money - amount
+end
+
+function Economy.unlockMethod(session, id)
+	local def = Config.Methods[id]
+	if not def then
+		return false, "Неизвестный метод"
+	end
+	local d = session.data
+	if (d.methods[id] or 0) > 0 then
+		return false, "Уже открыто"
+	end
+	if def.unlock <= 0 then
+		return false, "Недоступно"
+	end
+	if def.requires and not d.builds[def.requires] then
+		local reqDef = Config.Builds[def.requires]
+		return false, "Сначала постройте: " .. (reqDef and reqDef.name or def.requires)
+	end
+	local cost = Economy.methodUnlockCost(session, def)
+	if d.money < cost then
+		return false, "Не хватает бананов"
+	end
+	spend(session, cost)
+	d.methods[id] = 1
+	Economy.computeIncome(session)
+	return true, nil
+end
+
+function Economy.upgradeMethod(session, id)
+	local def = Config.Methods[id]
+	if not def then
+		return false, "Неизвестный метод"
+	end
+	local d = session.data
+	local level = d.methods[id] or 0
+	if level < 1 then
+		return false, "Сначала откройте метод"
+	end
+	if level >= Config.MaxMethodLevel then
+		return false, "Достигнут максимальный уровень"
+	end
+	local cost = Economy.methodUpgradeCost(session, def)
+	if d.money < cost then
+		return false, "Не хватает бананов"
+	end
+	spend(session, cost)
+	d.methods[id] = level + 1
+	Economy.computeIncome(session)
+	return true, nil
+end
+
+function Economy.buyBuild(session, id)
+	local def = Config.Builds[id]
+	if not def then
+		return false, "Неизвестная постройка"
+	end
+	local d = session.data
+	if d.builds[id] then
+		return false, "Уже построено"
+	end
+	local cost = Economy.buildCost(session, def)
+	if d.money < cost then
+		return false, "Не хватает бананов"
+	end
+	spend(session, cost)
+	d.builds[id] = true
+	Economy.computeIncome(session)
+	return true, nil
+end
+
+function Economy.buyRpUpgrade(session, id)
+	local def = Config.RP[id]
+	if not def then
+		return false, "Неизвестное улучшение"
+	end
+	local d = session.data
+	local level = d.rpUp[id] or 0
+	if level >= def.maxLevel then
+		return false, "Достигнут максимальный уровень"
+	end
+	local cost = Economy.rpUpgradeCost(def, level)
+	if d.rp < cost then
+		return false, "Не хватает очков перерождения"
+	end
+	d.rp = d.rp - cost
+	d.rpUp[id] = level + 1
+	Economy.computeIncome(session)
+	return true, nil
+end
+
+-- =====================================================================
+-- Перерождения
+-- =====================================================================
+-- Сколько RP даст перерождение при текущем прогрессе
+function Economy.rebirthRpGain(session)
+	local d = session.data
+	local req = Economy.rebirthRequirement(d.rebirths)
+	if req <= 0 then
+		return 1
+	end
+	local raw = math.max(1, math.floor(math.sqrt(d.earnedRun / req)))
+	local mult = 1 + 0.15 * (d.rpUp.rpGain or 0)
+	return math.max(1, math.floor(raw * mult))
+end
+
+function Economy.startCashForRebirth(session)
+	local lvl = session.data.rpUp.startCash or 0
+	if lvl < 1 then
+		return 0
+	end
+	return math.floor(10000 * (8 ^ lvl))
+end
+
+function Economy.canRebirth(session)
+	return session.data.earnedRun >= Economy.rebirthRequirement(session.data.rebirths)
+end
+
+function Economy.doRebirth(session)
+	if not Economy.canRebirth(session) then
+		return false, "Ещё не заработано достаточно"
+	end
+	local d = session.data
+	local gain = Economy.rebirthRpGain(session)
+	d.money = Economy.startCashForRebirth(session)
+	d.earnedRun = 0
+	d.methods = { palm = 1 }
+	d.rp = d.rp + gain
+	d.rpTotal = d.rpTotal + gain
+	d.rebirths = d.rebirths + 1
+	Economy.computeIncome(session)
+	return true, gain
+end
+
+-- =====================================================================
+-- Награды за время в игре
+-- =====================================================================
+-- Возвращает (at, incomeSeconds) для следующей награды
+function Economy.nextPlaytimeReward(d)
+	local sched = Config.Playtime.Schedule
+	local claimed = d.rewardCount or 0
+	if claimed < #sched then
+		local entry = sched[claimed + 1]
+		return entry.at, entry.incomeSeconds
+	end
+	local last = sched[#sched]
+	local extra = claimed + 1 - #sched
+	return last.at + Config.Playtime.RepeatEvery * extra, Config.Playtime.RepeatIncomeSeconds
+end
+
+-- Начисляет награду, если наиграно достаточно. Возвращает amount или 0.
+function Economy.checkPlaytimeReward(session)
+	local d = session.data
+	local at, incomeSeconds = Economy.nextPlaytimeReward(d)
+	if (d.playTime or 0) < at then
+		return 0
+	end
+	local mult = 1 + 0.25 * (d.rpUp.playtime or 0)
+	local amount = math.floor(session.income * incomeSeconds * mult)
+	d.rewardCount = (d.rewardCount or 0) + 1
+	if amount > 0 then
+		d.money = d.money + amount
+		d.earnedRun = d.earnedRun + amount
+		d.earnedTotal = d.earnedTotal + amount
+	end
+	return amount, at, incomeSeconds
+end
+
+-- =====================================================================
+-- Авто-менеджер (RP-улучшение "Авто-менеджер")
+-- =====================================================================
+function Economy.autoBuy(session)
+	local d = session.data
+	local level = d.rpUp.autoBuy or 0
+	if level < 1 then
+		return 0
+	end
+	-- не тратим, если скоро пора перерождаться
+	if Economy.canRebirth(session) then
+		return 0
+	end
+	local bought = 0
+
+	-- 2+: открываем следующий доступный метод
+	if level >= 2 then
+		for _, def in ipairs(Config.MethodList) do
+			if (d.methods[def.id] or 0) == 0 and def.unlock > 0 then
+				if not def.requires or d.builds[def.requires] then
+					local cost = Economy.methodUnlockCost(session, def)
+					if d.money >= cost then
+						if Economy.unlockMethod(session, def.id) then
+							bought = bought + 1
+						end
+					end
+				end
+				break -- открываем по одному за тик
+			end
+		end
+	end
+
+	-- 1+: улучшаем открытые методы (самое дешёвое доступное)
+	if level >= 1 then
+		for _ = 1, 25 do
+			local bestId, bestCost = nil, nil
+			for _, def in ipairs(Config.MethodList) do
+				local lvl = d.methods[def.id] or 0
+				if lvl >= 1 and lvl < Config.MaxMethodLevel then
+					local cost = Economy.methodUpgradeCost(session, def)
+					if cost and (not bestCost or cost < bestCost) then
+						bestId, bestCost = def.id, cost
+					end
+				end
+			end
+			if bestId and d.money >= bestCost then
+				if Economy.upgradeMethod(session, bestId) then
+					bought = bought + 1
+				else
+					break
+				end
+			else
+				break
+			end
+		end
+	end
+
+	-- 3+: самая дешёвая доступная постройка
+	if level >= 3 then
+		local bestId, bestCost = nil, nil
+		for _, def in ipairs(Config.BuildList) do
+			if not d.builds[def.id] then
+				local cost = Economy.buildCost(session, def)
+				if not bestCost or cost < bestCost then
+					bestId, bestCost = def.id, cost
+				end
+			end
+		end
+		if bestId and d.money >= bestCost then
+			if Economy.buyBuild(session, bestId) then
+				bought = bought + 1
+			end
+		end
+	end
+
+	return bought
+end
+
+-- =====================================================================
+-- Оффлайн-множитель для UI
+-- =====================================================================
+function Economy.offlineParams(session)
+	local d = session.data
+	local hours = math.min(24, Config.Offline.MaxHours + 3 * (d.rpUp.offlineHours or 0))
+	local rate = math.min(1, Config.Offline.Rate + 0.12 * (d.rpUp.offlineRate or 0))
+	if session.passes and session.passes.double_offline then
+		rate = math.min(2, rate * 2)
+	end
+	return rate, hours
+end
+
+return Economy
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="16">
+					<Properties>
+						<string name="Name">PlotBuilder</string>
+						<ProtectedString name="Source"><![CDATA[-- PlotBuilder: строит 10 участков (по одному на игрока), землю и слоты.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Config = require(ReplicatedStorage.Config.GameConfig)
+
+local PlotBuilder = {}
+
+local PLOT_SIZE = 160
+local GAP = 20
+local COLS = 5
+
+-- Сетка слотов способов заработка (участок 160x160, локальные координаты)
+local METHOD_COLS = { -62.5, -37.5, -12.5, 12.5, 37.5, 62.5 }
+local METHOD_ROWS = { -68, -48, -28, -8 }
+-- Сетка слотов построек (передняя половина участка)
+local BUILD_COLS = { -75, -45, -15, 15, 45, 75 }
+local BUILD_ROWS = { 16, 34, 52, 70 }
+
+local function basePart(props)
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.Name = props.name or "Part"
+	p.Size = props.size
+	p.CFrame = props.cf
+	p.Color = props.color
+	p.Material = props.material or Enum.Material.SmoothPlastic
+	p.CanCollide = props.canCollide ~= false
+	p.Parent = props.parent
+	return p
+end
+
+-- Слот способа: 1-24 на земле, дальше — "небесные" ярусы над участком
+local function methodSlotLocal(tier)
+	if tier <= 24 then
+		local idx = tier - 1
+		local row = math.floor(idx / 6)
+		local col = idx % 6
+		return Vector3.new(METHOD_COLS[col + 1], 0, METHOD_ROWS[row + 1])
+	end
+	local k = tier - 25
+	local row = k % 4
+	local col = math.floor(k / 4) % 6
+	local floorIdx = math.floor(k / 24)
+	return Vector3.new(METHOD_COLS[col + 1], 18 + floorIdx * 10, METHOD_ROWS[row + 1])
+end
+
+-- Порядок слотов построек: все не-special постройки из конфига по порядку
+local buildOrder = {}
+for _, b in ipairs(Config.BuildList) do
+	if not b.special then
+		table.insert(buildOrder, b.id)
+	end
+end
+
+local function buildSlotLocal(buildId)
+	local idx = table.find(buildOrder, buildId)
+	if not idx then
+		return nil
+	end
+	local j = idx - 1
+	local row = math.floor(j / 6)
+	local col = j % 6
+	return Vector3.new(BUILD_COLS[col + 1], 0, BUILD_ROWS[row + 1])
+end
+
+local function makeSign(plot)
+	local sign = basePart({
+		name = "PlotSign",
+		size = Vector3.new(16, 4.6, 0.6),
+		cf = plot.cf * CFrame.new(0, 8.4, 79),
+		color = Color3.fromRGB(45, 40, 30),
+		material = Enum.Material.WoodPlanks,
+		canCollide = false,
+		parent = plot.folder,
+	})
+	local sg = Instance.new("SurfaceGui")
+	sg.Face = Enum.NormalId.Back
+	sg.CanvasSize = Vector2.new(640, 180)
+	sg.Parent = sign
+	local tl = Instance.new("TextLabel")
+	tl.Name = "OwnerLabel"
+	tl.Size = UDim2.fromScale(1, 1)
+	tl.BackgroundTransparency = 1
+	tl.Font = Enum.Font.GothamBold
+	tl.TextScaled = true
+	tl.TextColor3 = Color3.fromRGB(255, 220, 90)
+	tl.Text = "УЧАСТОК #" .. plot.index .. "\nСвободен"
+	tl.Parent = sg
+	plot.signLabel = tl
+end
+
+function PlotBuilder.createPlot(index, center, rotY, parent)
+	local plot = {}
+	plot.index = index
+	plot.cf = CFrame.new(center) * CFrame.Angles(0, rotY, 0)
+	plot.origin = center
+
+	local folder = Instance.new("Folder")
+	folder.Name = "Plot" .. index
+	folder:SetAttribute("Index", index)
+	folder:SetAttribute("OwnerUserId", 0)
+	folder.Parent = parent
+	plot.folder = folder
+
+	local models = Instance.new("Folder")
+	models.Name = "Models"
+	models.Parent = folder
+	plot.models = models
+
+	-- земля участка
+	basePart({
+		name = "Grass",
+		size = Vector3.new(PLOT_SIZE, 1, PLOT_SIZE),
+		cf = plot.cf * CFrame.new(0, -0.5, 0),
+		color = Color3.fromRGB(96, 168, 84),
+		material = Enum.Material.Grass,
+		parent = folder,
+	})
+	-- бордюр
+	local edge = Color3.fromRGB(196, 186, 150)
+	for _, e in ipairs({
+		{ Vector3.new(PLOT_SIZE, 0.3, 1), Vector3.new(0, 0.15, -PLOT_SIZE / 2 + 0.5) },
+		{ Vector3.new(PLOT_SIZE, 0.3, 1), Vector3.new(0, 0.15, PLOT_SIZE / 2 - 0.5) },
+		{ Vector3.new(1, 0.3, PLOT_SIZE), Vector3.new(-PLOT_SIZE / 2 + 0.5, 0.15, 0) },
+		{ Vector3.new(1, 0.3, PLOT_SIZE), Vector3.new(PLOT_SIZE / 2 - 0.5, 0.15, 0) },
+	}) do
+		basePart({
+			name = "Border",
+			size = e[1],
+			cf = plot.cf * CFrame.new(e[2]),
+			color = edge,
+			material = Enum.Material.Concrete,
+			canCollide = false,
+			parent = folder,
+		})
+	end
+
+	-- стартовая площадка (сюда телепортируем игрока)
+	plot.spawnCFrame = plot.cf * CFrame.new(0, 2, 70)
+	basePart({
+		name = "SpawnPad",
+		size = Vector3.new(12, 0.4, 10),
+		cf = plot.cf * CFrame.new(0, 0.2, 70),
+		color = Color3.fromRGB(255, 214, 64),
+		material = Enum.Material.SmoothPlastic,
+		canCollide = false,
+		parent = folder,
+	})
+
+	makeSign(plot)
+	return plot
+end
+
+-- Строит весь мир: землю, 10 участков, приветственный билборд.
+function PlotBuilder.createAll()
+	-- убираем дефолтный базис и спавн из нового места
+	for _, obj in ipairs(workspace:GetChildren()) do
+		if (obj.Name == "Baseplate" and obj:IsA("BasePart")) or obj:IsA("SpawnLocation") then
+			obj:Destroy()
+		end
+	end
+
+	local world = Instance.new("Folder")
+	world.Name = "World"
+	world.Parent = workspace
+
+	-- общая земля
+	basePart({
+		name = "Ground",
+		size = Vector3.new(1500, 1, 1500),
+		cf = CFrame.new(0, -1.05, 0),
+		color = Color3.fromRGB(74, 124, 64),
+		material = Enum.Material.Grass,
+		parent = world,
+	})
+
+	-- приветственный билборд в центре
+	local board = basePart({
+		name = "WelcomeBoard",
+		size = Vector3.new(46, 11, 1),
+		cf = CFrame.new(0, 7, 0),
+		color = Color3.fromRGB(38, 34, 26),
+		material = Enum.Material.WoodPlanks,
+		canCollide = false,
+		parent = world,
+	})
+	for _, face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back }) do
+		local sg = Instance.new("SurfaceGui")
+		sg.Face = face
+		sg.CanvasSize = Vector2.new(900, 240)
+		sg.Parent = board
+		local tl = Instance.new("TextLabel")
+		tl.Size = UDim2.fromScale(1, 1)
+		tl.BackgroundTransparency = 1
+		tl.Font = Enum.Font.GothamBlack
+		tl.TextScaled = true
+		tl.TextColor3 = Color3.fromRGB(255, 214, 64)
+		tl.Text = "БАНАНОВАЯ ФАБРИКА\nTycoon"
+		tl.Parent = sg
+	end
+
+	local plots = {}
+	local plotsFolder = Instance.new("Folder")
+	plotsFolder.Name = "Plots"
+	plotsFolder.Parent = world
+
+	for i = 1, Config.MaxPlayers do
+		local row = math.floor((i - 1) / COLS)
+		local col = (i - 1) % COLS
+		local x = (col - (COLS - 1) / 2) * (PLOT_SIZE + GAP)
+		local z = (row == 0) and -110 or 110
+		local rotY = (row == 0) and 0 or math.pi
+		plots[i] = PlotBuilder.createPlot(i, Vector3.new(x, 0, z), rotY, plotsFolder)
+	end
+	return plots
+end
+
+-- Локальные координаты слотов
+function PlotBuilder.methodSlot(plot, tier)
+	return methodSlotLocal(tier)
+end
+
+function PlotBuilder.buildSlot(plot, buildDef)
+	if buildDef.special then
+		return Vector3.new(0, 0, 0)
+	end
+	return buildSlotLocal(buildDef.id)
+end
+
+-- Ставит модель в участок (model построен вокруг начала координат)
+function PlotBuilder.place(plot, model, localPos)
+	local base = plot.cf * CFrame.new(localPos or Vector3.new(0, 0, 0))
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("BasePart") then
+			d.CFrame = base * d.CFrame
+		end
+	end
+	model.Parent = plot.models
+	return model
+end
+
+function PlotBuilder.setOwner(plot, userId, displayName)
+	plot.folder:SetAttribute("OwnerUserId", userId or 0)
+	if plot.signLabel then
+		if userId and userId > 0 then
+			plot.signLabel.Text = "УЧАСТОК #" .. plot.index .. "\n" .. tostring(displayName or "?")
+		else
+			plot.signLabel.Text = "УЧАСТОК #" .. plot.index .. "\nСвободен"
+		end
+	end
+end
+
+function PlotBuilder.clearModels(plot)
+	for _, child in ipairs(plot.models:GetChildren()) do
+		child:Destroy()
+	end
+end
+
+return PlotBuilder
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="17">
+					<Properties>
+						<string name="Name">DataManager</string>
+						<ProtectedString name="Source"><![CDATA[-- DataManager: сохранение/загрузка прогресса (DataStore) и список админов.
+local DataStoreService = game:GetService("DataStoreService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Config = require(ReplicatedStorage.Config.GameConfig)
+
+local DataManager = {}
+
+local store = nil
+local adminStore = nil
+local enabled = false
+local adminCache = nil
+
+local STORE_NAME = "BananaTycoon_" .. Config.Version
+local ADMIN_KEY = "adminList"
+
+local function deepCopy(t)
+	local copy = {}
+	for k, v in pairs(t) do
+		if type(v) == "table" then
+			copy[k] = deepCopy(v)
+		else
+			copy[k] = v
+		end
+	end
+	return copy
+end
+
+function DataManager.template()
+	return {
+		money = Config.StartMoney,
+		rebirths = 0,
+		rp = 0,
+		rpTotal = 0,
+		earnedRun = 0,
+		earnedTotal = 0,
+		methods = { palm = 1 },
+		builds = {},
+		rpUp = {},
+		playTime = 0,
+		rewardCount = 0,
+		plotSlot = 0,
+		autoBuy = 0,
+		receipts = {},
+		lastSeen = os.time(),
+	}
+end
+
+local function normalize(data)
+	local base = DataManager.template()
+	for k, v in pairs(base) do
+		if data[k] == nil then
+			data[k] = v
+		end
+	end
+	if type(data.methods) ~= "table" then
+		data.methods = { palm = 1 }
+	end
+	if type(data.builds) ~= "table" then
+		data.builds = {}
+	end
+	if type(data.rpUp) ~= "table" then
+		data.rpUp = {}
+	end
+	if type(data.receipts) ~= "table" then
+		data.receipts = {}
+	end
+	if not data.methods.palm or data.methods.palm < 1 then
+		data.methods.palm = 1
+	end
+	return data
+end
+
+function DataManager.init()
+	local ok, err = pcall(function()
+		store = DataStoreService:GetDataStore(STORE_NAME)
+		adminStore = DataStoreService:GetDataStore(STORE_NAME .. "_meta")
+		-- проверка доступности (в Studio без API-доступа будет ошибка)
+		store:GetAsync("__ping__")
+	end)
+	if ok then
+		enabled = true
+	else
+		enabled = false
+		warn("[DataManager] DataStore недоступен (включите API-доступ в Game Settings -> Security). Прогресс не будет сохраняться. Ошибка: " .. tostring(err))
+	end
+end
+
+function DataManager.isEnabled()
+	return enabled
+end
+
+function DataManager.load(player)
+	if not enabled then
+		return normalize(DataManager.template()), nil
+	end
+	local key = "p_" .. player.UserId
+	local ok, saved = pcall(function()
+		return store:GetAsync(key)
+	end)
+	if not ok then
+		warn("[DataManager] Ошибка загрузки " .. key .. ": " .. tostring(saved))
+		return normalize(DataManager.template()), "load_error"
+	end
+	if type(saved) ~= "table" then
+		return normalize(DataManager.template()), nil
+	end
+	return normalize(saved), nil
+end
+
+function DataManager.save(player, data)
+	if not enabled then
+		return false
+	end
+	data.lastSeen = os.time()
+	local key = "p_" .. player.UserId
+	local ok, err = pcall(function()
+		store:SetAsync(key, data)
+	end)
+	if not ok then
+		warn("[DataManager] Ошибка сохранения " .. key .. ": " .. tostring(err))
+	end
+	return ok
+end
+
+-- =====================================================================
+-- Список админов (конфиг + DataStore, добавленные в игре)
+-- =====================================================================
+function DataManager.getAdmins()
+	if adminCache then
+		return adminCache
+	end
+	adminCache = {}
+	for _, id in ipairs(Config.Admins) do
+		adminCache[id] = true
+	end
+	if enabled and adminStore then
+		local ok, list = pcall(function()
+			return adminStore:GetAsync(ADMIN_KEY)
+		end)
+		if ok and type(list) == "table" then
+			for _, id in ipairs(list) do
+				adminCache[id] = true
+			end
+		end
+	end
+	return adminCache
+end
+
+local function persistAdmins()
+	if not (enabled and adminStore and adminCache) then
+		return
+	end
+	local list = {}
+	for id in pairs(adminCache) do
+		table.insert(list, id)
+	end
+	task.spawn(function()
+		pcall(function()
+			adminStore:SetAsync(ADMIN_KEY, list)
+		end)
+	end)
+end
+
+function DataManager.addAdmin(userId)
+	local admins = DataManager.getAdmins()
+	admins[userId] = true
+	persistAdmins()
+end
+
+function DataManager.removeAdmin(userId)
+	local admins = DataManager.getAdmins()
+	admins[userId] = nil
+	-- нельзя удалить админа из конфига через игру
+	for _, id in ipairs(Config.Admins) do
+		if id == userId then
+			admins[userId] = true
+			return false
+		end
+	end
+	persistAdmins()
+	return true
+end
+
+function DataManager.isAdmin(userId)
+	local admins = DataManager.getAdmins()
+	return admins[userId] == true
+end
+
+function DataManager.adminList()
+	local admins = DataManager.getAdmins()
+	local list = {}
+	for id in pairs(admins) do
+		table.insert(list, id)
+	end
+	table.sort(list)
+	return list
+end
+
+return DataManager
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="18">
+					<Properties>
+						<string name="Name">Admin</string>
+						<ProtectedString name="Source"><![CDATA[-- Admin: админ-меню — выдача денег/RP, кик, телепорт, управление списком админов.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Config = require(ReplicatedStorage.Config.GameConfig)
+local NumberFormat = require(ReplicatedStorage.Config.NumberFormat)
+local DataManager = require(script.Parent.DataManager)
+
+local Admin = {}
+
+function Admin.isAdmin(userId)
+	return DataManager.isAdmin(userId)
+end
+
+-- =====================================================================
+-- Заморозка игрока
+-- =====================================================================
+function Admin.applyFrozenToCharacter(session, character)
+	if not session.frozen then
+		return
+	end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if root then
+		root.Anchored = true
+	end
+end
+
+function Admin.setFrozen(session, bool)
+	session.frozen = bool
+	if session.player and session.player.Character then
+		Admin.applyFrozenToCharacter(session, session.player.Character)
+		local root = session.player.Character:FindFirstChild("HumanoidRootPart")
+		if root and not bool then
+			root.Anchored = false
+		end
+	end
+end
+
+-- =====================================================================
+-- Обработка действий из админ-меню.
+-- ctx: { sessions, notify(session, msg, kind), pushState(player), refreshAdmins() }
+-- =====================================================================
+local function findSession(ctx, userId)
+	for _, s in ipairs(ctx.sessions) do
+		if s.player.UserId == userId then
+			return s
+		end
+	end
+	return nil
+end
+
+local function resolveTarget(arg)
+	-- arg: userId (число) или имя игрока (строка)
+	if type(arg) == "number" then
+		return arg
+	end
+	if type(arg) == "string" then
+		local asNumber = tonumber(arg)
+		if asNumber then
+			return asNumber
+		end
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p.Name:lower() == arg:lower() or p.DisplayName:lower() == arg:lower() then
+				return p.UserId
+			end
+		end
+		-- попытка найти в сети по имени
+		local ok, id = pcall(function()
+			return Players:GetUserIdFromNameAsync(arg)
+		end)
+		if ok and id then
+			return id
+		end
+	end
+	return nil
+end
+
+local function parseAmount(value)
+	local n = NumberFormat.parse(value)
+	if not n or n <= 0 then
+		return nil
+	end
+	return math.floor(n)
+end
+
+function Admin.handle(session, payload, ctx)
+	local action = payload.action
+	local d = session.data
+
+	if action == "giveMoney" or action == "setMoney" then
+		local amount = parseAmount(payload.amount)
+		local targetId = resolveTarget(payload.target)
+		if not amount then
+			ctx.notify(session, "Неверная сумма", "error")
+			return
+		end
+		local target = targetId and findSession(ctx, targetId)
+		if not target then
+			ctx.notify(session, "Игрок не найден в сервере", "error")
+			return
+		end
+		if action == "giveMoney" then
+			target.data.money = target.data.money + amount
+			target.data.earnedTotal = target.data.earnedTotal + amount
+			ctx.notify(target, "Админ выдал вам " .. NumberFormat.format(amount) .. " бананов!", "reward")
+			ctx.notify(session, "Выдано " .. NumberFormat.format(amount) .. " игроку " .. target.player.Name, "info")
+		else
+			target.data.money = amount
+			ctx.notify(target, "Админ установил вам " .. NumberFormat.format(amount) .. " бананов", "info")
+			ctx.notify(session, "Деньги игрока " .. target.player.Name .. " установлены", "info")
+		end
+		ctx.pushState(target.player)
+		ctx.pushState(session.player)
+
+	elseif action == "giveRP" then
+		local amount = parseAmount(payload.amount)
+		local targetId = resolveTarget(payload.target)
+		if not amount then
+			ctx.notify(session, "Неверное количество", "error")
+			return
+		end
+		local target = targetId and findSession(ctx, targetId)
+		if not target then
+			ctx.notify(session, "Игрок не найден в сервере", "error")
+			return
+		end
+		target.data.rp = target.data.rp + amount
+		ctx.notify(target, "Админ выдал вам " .. amount .. " очков перерождения!", "reward")
+		ctx.notify(session, "Выдано " .. amount .. " RP игроку " .. target.player.Name, "info")
+		ctx.pushState(target.player)
+		ctx.pushState(session.player)
+
+	elseif action == "kick" then
+		local targetId = resolveTarget(payload.target)
+		local target = targetId and findSession(ctx, targetId)
+		if not target then
+			ctx.notify(session, "Игрок не найден", "error")
+			return
+		end
+		if target.player.UserId == session.player.UserId then
+			ctx.notify(session, "Нельзя кикнуть себя", "error")
+			return
+		end
+		ctx.notify(session, "Кикнут: " .. target.player.Name, "info")
+		target.player:Kick("Вас кикнул администратор.")
+
+	elseif action == "toMe" then
+		local targetId = resolveTarget(payload.target)
+		local target = targetId and findSession(ctx, targetId)
+		if not target or not target.player.Character or not session.player.Character then
+			ctx.notify(session, "Нельзя телепортировать", "error")
+			return
+		end
+		local myRoot = session.player.Character:FindFirstChild("HumanoidRootPart")
+		local targetRoot = target.player.Character:FindFirstChild("HumanoidRootPart")
+		if myRoot and targetRoot then
+			target.player.Character:PivotTo(myRoot.CFrame * CFrame.new(0, 0, -6))
+			ctx.notify(session, "Игрок телепортирован к вам", "info")
+		end
+
+	elseif action == "freeze" then
+		local targetId = resolveTarget(payload.target)
+		local target = targetId and findSession(ctx, targetId)
+		if not target then
+			ctx.notify(session, "Игрок не найден", "error")
+			return
+		end
+		Admin.setFrozen(target, not target.frozen)
+		ctx.notify(session, target.player.Name .. (target.frozen and ": заморожен" or " : разморожен"), "info")
+		ctx.notify(target, target.frozen and "Админ заморозил вас" or "Админ разморозил вас", "info")
+
+	elseif action == "giveAll" then
+		local amount = parseAmount(payload.amount)
+		if not amount then
+			ctx.notify(session, "Неверная сумма", "error")
+			return
+		end
+		for _, s in ipairs(ctx.sessions) do
+			s.data.money = s.data.money + amount
+			s.data.earnedTotal = s.data.earnedTotal + amount
+			ctx.notify(s, "Админ выдал всем " .. NumberFormat.format(amount) .. " бананов!", "reward")
+			ctx.pushState(s.player)
+		end
+		ctx.notify(session, "Выдано всем игрокам", "info")
+
+	elseif action == "addAdmin" then
+		local id = resolveTarget(payload.target)
+		if not id then
+			ctx.notify(session, "Игрок/ID не найден", "error")
+			return
+		end
+		DataManager.addAdmin(id)
+		ctx.refreshAdmins()
+		ctx.notify(session, "Админ добавлен: ID " .. id, "info")
+
+	elseif action == "removeAdmin" then
+		local id = resolveTarget(payload.target)
+		if not id then
+			ctx.notify(session, "Введите ID", "error")
+			return
+		end
+		local ok = DataManager.removeAdmin(id)
+		ctx.refreshAdmins()
+		ctx.notify(session, ok and ("Админ удалён: ID " .. id) or "Нельзя удалить админа из конфига", ok and "info" or "error")
+	end
+end
+
+return Admin
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="19">
+					<Properties>
+						<string name="Name">Products</string>
+						<ProtectedString name="Source"><![CDATA[-- Products: донат (Developer Products + Game Passes).
+-- Деньги считаются от текущего дохода и ограничены долей от требования
+-- перерождения — экономику донат не ломает.
+local MarketplaceService = game:GetService("MarketplaceService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Config = require(ReplicatedStorage.Config.GameConfig)
+local NumberFormat = require(ReplicatedStorage.Config.NumberFormat)
+local Economy = require(script.Parent.Economy)
+
+local Products = {}
+
+local ctx = nil
+
+-- Сколько денег даст товар (одна и та же формула для UI и выдачи)
+function Products.cashAmount(session, def)
+	local req = Economy.rebirthRequirement(session.data.rebirths)
+	local amount = math.max(def.minCash, session.income * def.incomeSeconds)
+	local cap = math.max(req * def.capFraction, def.minCash)
+	return math.floor(math.min(amount, cap))
+end
+
+local function findProductByRobuxId(productId)
+	for _, def in ipairs(Config.Products) do
+		if def.productId == productId then
+			return def
+		end
+	end
+	return nil
+end
+
+local function findPassByRobuxId(passId)
+	for _, def in ipairs(Config.Gamepasses) do
+		if def.passId == passId then
+			return def
+		end
+	end
+	return nil
+end
+
+-- =====================================================================
+-- Загрузка купленных пассов при входе
+-- =====================================================================
+function Products.loadPasses(session)
+	session.passes = session.passes or {}
+	for _, def in ipairs(Config.Gamepasses) do
+		if def.passId and def.passId > 0 then
+			local ok, owned = pcall(function()
+				return MarketplaceService:UserOwnsGamePassAsync(session.player.UserId, def.passId)
+			end)
+			session.passes[def.id] = ok and owned or false
+		else
+			session.passes[def.id] = false
+		end
+	end
+end
+
+-- =====================================================================
+-- Промпты покупки
+-- =====================================================================
+function Products.promptProduct(session, defId)
+	local def = nil
+	for _, p in ipairs(Config.Products) do
+		if p.id == defId then
+			def = p
+			break
+		end
+	end
+	if not def then
+		ctx.notify(session, "Товар не найден", "error")
+		return
+	end
+	if not def.productId or def.productId == 0 then
+		ctx.notify(session, "Товар ещё не привязан в Roblox Dashboard (см. README)", "error")
+		return
+	end
+	MarketplaceService:PromptProductPurchase(session.player, def.productId)
+end
+
+function Products.promptPass(session, defId)
+	local def = nil
+	for _, p in ipairs(Config.Gamepasses) do
+		if p.id == defId then
+			def = p
+			break
+		end
+	end
+	if not def then
+		ctx.notify(session, "Пасс не найден", "error")
+		return
+	end
+	if session.passes and session.passes[def.id] then
+		ctx.notify(session, "У вас уже есть этот пасс", "info")
+		return
+	end
+	if not def.passId or def.passId == 0 then
+		ctx.notify(session, "Пасс ещё не привязан в Roblox Dashboard (см. README)", "error")
+		return
+	end
+	MarketplaceService:PromptGamePassPurchase(session.player, def.passId)
+end
+
+-- =====================================================================
+-- Выдача товара
+-- =====================================================================
+local function grantProduct(session, def)
+	local amount = Products.cashAmount(session, def)
+	session.data.money = session.data.money + amount
+	session.data.earnedTotal = session.data.earnedTotal + amount
+	ctx.notify(session, "Спасибо за поддержку! +" .. NumberFormat.format(amount) .. " бананов", "reward")
+	Economy.computeIncome(session)
+	ctx.pushState(session.player)
+end
+
+-- =====================================================================
+-- Настройка
+-- =====================================================================
+function Products.setup(context)
+	ctx = context
+
+	MarketplaceService.ProcessReceipt = function(receiptInfo)
+		local player = Players:GetPlayerByUserId(receiptInfo.PlayerId)
+		if not player then
+			return Enum.ProductPurchaseDecision.NotProcessedYet
+		end
+		local session = ctx.getSession(player)
+		if not session then
+			return Enum.ProductPurchaseDecision.NotProcessedYet
+		end
+		-- защита от повторной выдачи
+		for _, id in ipairs(session.data.receipts) do
+			if id == receiptInfo.PurchaseId then
+				return Enum.ProductPurchaseDecision.PurchaseGranted
+			end
+		end
+		local def = findProductByRobuxId(receiptInfo.ProductId)
+		if not def then
+			warn("[Products] Неизвестный ProductId: " .. tostring(receiptInfo.ProductId))
+			return Enum.ProductPurchaseDecision.PurchaseGranted
+		end
+		grantProduct(session, def)
+		table.insert(session.data.receipts, receiptInfo.PurchaseId)
+		if #session.data.receipts > 50 then
+			table.remove(session.data.receipts, 1)
+		end
+		return Enum.ProductPurchaseDecision.PurchaseGranted
+	end
+
+	MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, passId, purchased)
+		if not purchased then
+			return
+		end
+		local session = ctx.getSession(player)
+		if not session then
+			return
+		end
+		local def = findPassByRobuxId(passId)
+		if not def then
+			return
+		end
+		session.passes = session.passes or {}
+		session.passes[def.id] = true
+		Economy.computeIncome(session)
+		ctx.notify(session, "Пасс активирован: " .. def.name .. "!", "reward")
+		ctx.pushState(player)
+	end)
+end
+
+return Products
+]]></ProtectedString>
+					</Properties>
+				</Item>
+			</Item>
+		</Item>
+	</Item>
+	<Item class="StarterPlayer" referent="20">
+		<Properties>
+			<string name="Name">StarterPlayer</string>
+		</Properties>
+		<Item class="StarterPlayerScripts" referent="21">
+			<Properties>
+				<string name="Name">StarterPlayerScripts</string>
+			</Properties>
+			<Item class="Folder" referent="22">
+				<Properties>
+					<string name="Name">Client</string>
+				</Properties>
+				<Item class="LocalScript" referent="23">
+					<Properties>
+						<string name="Name">ClientMain</string>
+						<ProtectedString name="Source"><![CDATA[-- ClientMain: HUD, тосты, горячие клавиши, синхронизация состояния.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local Config = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("GameConfig"))
+local NF = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("NumberFormat"))
+local UiLib = require(script.Parent:WaitForChild("UiLib"))
+local Panels = require(script.Parent:WaitForChild("Panels"))
+
+local Theme = UiLib.Theme
+local player = Players.LocalPlayer
+
+local remotes = ReplicatedStorage:WaitForChild("Remotes")
+local Action = remotes:WaitForChild("Action")
+local State = remotes:WaitForChild("State")
+local Notify = remotes:WaitForChild("Notify")
+
+local playerGui = player:WaitForChild("PlayerGui")
+
+local S = nil            -- последнее состояние сервера
+local displayMoney = 0   -- отображаемые деньги (с интерполяцией)
+local prevRebirths = 0
+local hasState = false
+
+-- =====================================================================
+-- ScreenGui
+-- =====================================================================
+local function makeGui(name, order)
+	local g = Instance.new("ScreenGui")
+	g.Name = name
+	g.ResetOnSpawn = false
+	g.DisplayOrder = order
+	g.IgnoreGuiInset = false
+	g.Parent = playerGui
+	return g
+end
+
+local hudGui = makeGui("BananaHUD", 5)
+local barGui = makeGui("BananaBar", 6)
+local panelGui = makeGui("BananaPanels", 10)
+local overlayGui = makeGui("BananaOverlay", 20)
+local toastGui = makeGui("BananaToasts", 30)
+
+-- =====================================================================
+-- HUD (левый верх)
+-- =====================================================================
+local hudTop = Instance.new("Frame")
+hudTop.AnchorPoint = Vector2.new(0, 0)
+hudTop.Position = UDim2.fromOffset(10, 10)
+hudTop.Size = UDim2.fromOffset(380, 96)
+hudTop.BackgroundColor3 = Theme.bg
+hudTop.BackgroundTransparency = 0.15
+hudTop.BorderSizePixel = 0
+UiLib.round(hudTop, 12)
+UiLib.stroke(hudTop, Theme.accent, 1, 0.6)
+hudTop.Parent = hudGui
+
+local moneyL = UiLib.label(hudTop, "...", {
+	Position = UDim2.fromOffset(14, 6),
+	Size = UDim2.new(1, -28, 0, 38),
+	Font = Enum.Font.GothamBlack,
+	TextSize = 32,
+	TextColor3 = Theme.accent,
+	TextXAlignment = Enum.TextXAlignment.Left,
+})
+local incomeL = UiLib.label(hudTop, "+0/сек", {
+	Position = UDim2.fromOffset(14, 44),
+	Size = UDim2.new(1, -28, 0, 20),
+	Font = Enum.Font.Gotham,
+	TextSize = 15,
+	TextColor3 = Theme.green,
+	TextXAlignment = Enum.TextXAlignment.Left,
+})
+local rebirthBarBg, rebirthBarFill = UiLib.progress(hudTop, {
+	Position = UDim2.fromOffset(14, 70),
+	Size = UDim2.new(1, -28, 0, 16),
+	fillColor = Theme.accent,
+})
+local rebirthProgressL = UiLib.label(hudTop, "", {
+	Position = UDim2.fromOffset(14, 70),
+	Size = UDim2.new(1, -28, 0, 16),
+	Font = Enum.Font.GothamBold,
+	TextSize = 12,
+	TextColor3 = Color3.new(1, 1, 1),
+	TextXAlignment = Enum.TextXAlignment.Center,
+})
+UiLib.stroke(rebirthProgressL, Color3.fromRGB(20, 20, 20), 2, 0.4)
+
+-- Правый верх
+local hudRight = Instance.new("Frame")
+hudRight.AnchorPoint = Vector2.new(1, 0)
+hudRight.Position = UDim2.new(1, -10, 0, 10)
+hudRight.Size = UDim2.fromOffset(300, 84)
+hudRight.BackgroundColor3 = Theme.bg
+hudRight.BackgroundTransparency = 0.15
+hudRight.BorderSizePixel = 0
+UiLib.round(hudRight, 12)
+UiLib.stroke(hudRight, Theme.accent, 1, 0.6)
+hudRight.Parent = hudGui
+
+local rpL = UiLib.label(hudRight, "RP: 0 · Перерождений: 0", {
+	Position = UDim2.fromOffset(12, 8),
+	Size = UDim2.new(1, -24, 0, 26),
+	Font = Enum.Font.GothamBlack,
+	TextSize = 18,
+	TextColor3 = Theme.accent,
+	TextXAlignment = Enum.TextXAlignment.Right,
+})
+local rewardL = UiLib.label(hudRight, "", {
+	Position = UDim2.fromOffset(12, 36),
+	Size = UDim2.new(1, -24, 0, 20),
+	Font = Enum.Font.Gotham,
+	TextSize = 14,
+	TextColor3 = Theme.green,
+	TextXAlignment = Enum.TextXAlignment.Right,
+})
+local plotL = UiLib.label(hudRight, "", {
+	Position = UDim2.fromOffset(12, 58),
+	Size = UDim2.new(1, -24, 0, 20),
+	Font = Enum.Font.Gotham,
+	TextSize = 14,
+	TextColor3 = Theme.sub,
+	TextXAlignment = Enum.TextXAlignment.Right,
+})
+
+-- =====================================================================
+-- Тосты (уведомления)
+-- =====================================================================
+local toastContainer = Instance.new("Frame")
+toastContainer.AnchorPoint = Vector2.new(0.5, 0)
+toastContainer.Position = UDim2.new(0.5, 0, 0, 14)
+toastContainer.Size = UDim2.fromOffset(460, 0)
+toastContainer.AutomaticSize = Enum.AutomaticSize.Y
+toastContainer.BackgroundTransparency = 1
+UiLib.list(toastContainer, 6, Enum.HorizontalAlignment.Center, Enum.VerticalAlignment.Top)
+toastContainer.Parent = toastGui
+
+local toastCount = 0
+local toastOrder = 0
+
+local TOAST_STYLES = {
+	info = { bg = Theme.panel, fg = Theme.text },
+	reward = { bg = Theme.greenDark, fg = Color3.fromRGB(225, 255, 232) },
+	error = { bg = Color3.fromRGB(150, 48, 48), fg = Color3.fromRGB(255, 232, 232) },
+	rebirth = { bg = Theme.accent, fg = Color3.fromRGB(45, 34, 6) },
+}
+
+local function toast(msg, kind)
+	kind = kind or "info"
+	local style = TOAST_STYLES[kind] or TOAST_STYLES.info
+	toastOrder = toastOrder + 1
+
+	local f = Instance.new("Frame")
+	f.BackgroundColor3 = style.bg
+	f.BorderSizePixel = 0
+	f.Size = UDim2.fromOffset(440, 0)
+	f.AutomaticSize = Enum.AutomaticSize.Y
+	f.LayoutOrder = toastOrder
+	UiLib.round(f, 10)
+	UiLib.stroke(f, Theme.accent, 1, kind == "rebirth" and 0 or 0.7)
+
+	local lbl = UiLib.label(f, msg, {
+		Position = UDim2.fromOffset(14, 0),
+		Size = UDim2.new(1, -28, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Font = kind == "rebirth" and Enum.Font.GothamBlack or Enum.Font.GothamBold,
+		TextSize = kind == "rebirth" and 20 or 16,
+		TextColor3 = style.fg,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextYAlignment = Enum.TextYAlignment.Center,
+	})
+	lbl.Size = UDim2.new(1, -28, 0, 0)
+	lbl.AutomaticSize = Enum.AutomaticSize.Y
+	f.Parent = toastContainer
+
+	-- появление
+	local scale = Instance.new("UIScale")
+	scale.Scale = 0.7
+	scale.Parent = f
+	TweenService:Create(scale, TweenInfo.new(0.18, Enum.EasingStyle.Back), { Scale = 1 }):Play()
+
+	toastCount = toastCount + 1
+	if toastCount > 6 then
+		local oldest = nil
+		for _, child in ipairs(toastContainer:GetChildren()) do
+			if child:IsA("Frame") and (not oldest or child.LayoutOrder < oldest.LayoutOrder) then
+				oldest = child
+			end
+		end
+		if oldest then
+			oldest:Destroy()
+		end
+	end
+
+	task.delay(4, function()
+		if f.Parent then
+			local t = TweenService:Create(f, TweenInfo.new(0.3), { BackgroundTransparency = 1 })
+			local t2 = TweenService:Create(lbl, TweenInfo.new(0.3), { TextTransparency = 1 })
+			t:Play()
+			t2:Play()
+			t.Completed:Wait()
+			f:Destroy()
+		end
+	end)
+end
+
+-- =====================================================================
+-- Всплывающее окно оффлайн-заработка
+-- =====================================================================
+local function showOfflinePopup(amount)
+	local overlay = Instance.new("Frame")
+	overlay.Size = UDim2.fromScale(1, 1)
+	overlay.BackgroundColor3 = Color3.new(0, 0, 0)
+	overlay.BackgroundTransparency = 0.5
+	overlay.BorderSizePixel = 0
+	overlay.Parent = overlayGui
+
+	local win = Instance.new("Frame")
+	win.AnchorPoint = Vector2.new(0.5, 0.5)
+	win.Position = UDim2.fromScale(0.5, 0.5)
+	win.Size = UDim2.fromOffset(460, 240)
+	win.BackgroundColor3 = Theme.bg
+	win.BorderSizePixel = 0
+	UiLib.round(win, 16)
+	UiLib.stroke(win, Theme.accent, 2, 0.2)
+	win.Parent = overlay
+
+	UiLib.label(win, "ОФФЛАЙН-ЗАРАБОТОК", {
+		Position = UDim2.fromOffset(20, 20),
+		Size = UDim2.new(1, -40, 0, 34),
+		Font = Enum.Font.GothamBlack,
+		TextSize = 24,
+		TextColor3 = Theme.accent,
+		TextXAlignment = Enum.TextXAlignment.Center,
+	})
+	UiLib.label(win, "Пока вас не было, фабрика работала без вас и заработала:", {
+		Position = UDim2.fromOffset(24, 64),
+		Size = UDim2.new(1, -48, 0, 44),
+		Font = Enum.Font.Gotham,
+		TextSize = 16,
+		TextColor3 = Theme.sub,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Center,
+	})
+	UiLib.label(win, "+" .. NF.format(amount) .. " бананов", {
+		Position = UDim2.fromOffset(24, 110),
+		Size = UDim2.new(1, -48, 0, 40),
+		Font = Enum.Font.GothamBlack,
+		TextSize = 30,
+		TextColor3 = Theme.green,
+		TextXAlignment = Enum.TextXAlignment.Center,
+	})
+	local btn = UiLib.button(win, "ЗАБРАТЬ", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 166),
+		Size = UDim2.fromOffset(220, 52),
+		TextSize = 22,
+		color = Theme.green,
+	}, function()
+		Action:FireServer({ type = "ackOffline" })
+		overlay:Destroy()
+	end)
+	btn.TextColor3 = Color3.fromRGB(20, 45, 25)
+end
+
+-- =====================================================================
+-- Эффект перерождения
+-- =====================================================================
+local function playRebirthFlash(rebirthNumber)
+	task.spawn(function()
+		local flash = Instance.new("Frame")
+		flash.Size = UDim2.fromScale(1, 1)
+		flash.BackgroundColor3 = Theme.accent
+		flash.BackgroundTransparency = 1
+		flash.BorderSizePixel = 0
+		flash.Parent = overlayGui
+
+		local lbl = Instance.new("TextLabel")
+		lbl.AnchorPoint = Vector2.new(0.5, 0.5)
+		lbl.Position = UDim2.fromScale(0.5, 0.5)
+		lbl.Size = UDim2.fromOffset(600, 120)
+		lbl.BackgroundTransparency = 1
+		lbl.Font = Enum.Font.GothamBlack
+		lbl.TextSize = 64
+		lbl.TextColor3 = Color3.fromRGB(50, 38, 4)
+		lbl.Text = "ПЕРЕРОЖДЕНИЕ #" .. rebirthNumber .. "!"
+		lbl.TextStrokeColor3 = Color3.new(1, 1, 1)
+		lbl.TextStrokeTransparency = 0.4
+		lbl.Parent = flash
+
+		local scale = Instance.new("UIScale")
+		scale.Scale = 0.3
+		scale.Parent = lbl
+
+		TweenService:Create(flash, TweenInfo.new(0.25), { BackgroundTransparency = 0.35 }):Play()
+		TweenService:Create(scale, TweenInfo.new(0.35, Enum.EasingStyle.Back), { Scale = 1 }):Play()
+		task.wait(1.4)
+		TweenService:Create(flash, TweenInfo.new(0.5), { BackgroundTransparency = 1 }):Play()
+		local out = TweenService:Create(lbl, TweenInfo.new(0.5), { TextTransparency = 1 })
+		out:Play()
+		out.Completed:Wait()
+		flash:Destroy()
+	end)
+end
+
+-- =====================================================================
+-- Обработка состояния
+-- =====================================================================
+local function onState(payload)
+	local prev = S
+	S = payload
+
+	-- деньги: интерполируем от серверного времени
+	local now = workspace:GetServerTimeNow()
+	displayMoney = payload.money + (payload.income or 0) * math.max(0, now - (payload.serverTime or now))
+
+	if not hasState then
+		hasState = true
+		if payload.offlinePending and payload.offlinePending > 0 then
+			showOfflinePopup(payload.offlinePending)
+		end
+		prevRebirths = payload.rebirths or 0
+	elseif payload.rebirths and payload.rebirths > prevRebirths then
+		playRebirthFlash(payload.rebirths)
+		prevRebirths = payload.rebirths
+	end
+
+	Panels.onState(payload)
+end
+
+State.OnClientEvent:Connect(function(payload)
+	if type(payload) ~= "table" then
+		return
+	end
+	local ok, err = pcall(onState, payload)
+	if not ok then
+		warn("[Client] Ошибка обработки состояния: " .. tostring(err))
+	end
+end)
+
+Notify.OnClientEvent:Connect(function(payload)
+	if type(payload) == "table" and payload.msg then
+		toast(payload.msg, payload.kind)
+	elseif type(payload) == "string" then
+		toast(payload, "info")
+	end
+end)
+
+-- =====================================================================
+-- API для панелей
+-- =====================================================================
+local api = {
+	getState = function()
+		return S
+	end,
+	getMoney = function()
+		return displayMoney
+	end,
+	act = function(tbl)
+		Action:FireServer(tbl)
+	end,
+	toast = toast,
+}
+
+Panels.init({
+	api = api,
+	panelGui = panelGui,
+	barGui = barGui,
+})
+
+-- =====================================================================
+-- Горячие клавиши
+-- =====================================================================
+local hotkeys = {
+	[Enum.KeyCode.B] = "methods",
+	[Enum.KeyCode.T] = "builds",
+	[Enum.KeyCode.U] = "rp",
+	[Enum.KeyCode.H] = "friends",
+	[Enum.KeyCode.G] = "donate",
+	[Enum.KeyCode.R] = "rebirth",
+}
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then
+		return
+	end
+	if input.KeyCode == Enum.KeyCode.Escape then
+		Panels.close()
+		return
+	end
+	local panel = hotkeys[input.KeyCode]
+	if panel then
+		Panels.toggle(panel)
+	end
+end)
+
+-- =====================================================================
+-- Живое обновление HUD
+-- =====================================================================
+local function fmtTime(seconds)
+	seconds = math.max(0, math.floor(seconds))
+	local m = math.floor(seconds / 60)
+	local s = seconds % 60
+	return m .. ":" .. string.format("%02d", s)
+end
+
+local hudAccum = 0
+RunService.RenderStepped:Connect(function(dt)
+	if not S then
+		return
+	end
+	hudAccum = hudAccum + dt
+	if hudAccum < 0.1 then
+		return
+	end
+	hudAccum = 0
+
+	local now = workspace:GetServerTimeNow()
+	local est = S.money + (S.income or 0) * math.max(0, now - (S.serverTime or now))
+	displayMoney = est
+
+	moneyL.Text = NF.format(est)
+	incomeL.Text = "+" .. NF.format(S.income or 0) .. "/сек"
+
+	local frac = 0
+	if S.rebirthReq and S.rebirthReq > 0 then
+		frac = math.min(1, (S.earnedRun or 0) / S.rebirthReq)
+	end
+	rebirthBarFill.Size = UDim2.fromScale(frac, 1)
+	rebirthProgressL.Text = NF.format(S.earnedRun or 0) .. " / " .. NF.format(S.rebirthReq or 0)
+		.. "  (" .. math.floor(frac * 100) .. "%)"
+
+	rpL.Text = "RP: " .. (S.rp or 0) .. " · Перерождений: " .. (S.rebirths or 0)
+
+	local playTime = (S.playTime or 0) + math.max(0, now - (S.serverTime or now))
+	local remain = (S.nextRewardAt or 0) - playTime
+	if remain > 0 then
+		rewardL.Text = "Награда за время: " .. fmtTime(remain) .. " (+" .. NF.format(S.nextRewardAmount or 0) .. ")"
+	else
+		rewardL.Text = "Награда за время: готова!"
+	end
+	plotL.Text = "Участок #" .. (S.plotIndex or 0)
+end)
+
+-- =====================================================================
+-- Старт
+-- =====================================================================
+Action:FireServer({ type = "hello" })
+
+task.spawn(function()
+	while true do
+		task.wait(15)
+		if hasState then
+			Action:FireServer({ type = "hello" })
+		end
+	end
+end)
+
+print("[Client] Банановая фабрика загружена")
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="24">
+					<Properties>
+						<string name="Name">Panels</string>
+						<ProtectedString name="Source"><![CDATA[-- Panels: все игровые окна и нижняя панель кнопок.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local Config = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("GameConfig"))
+local NF = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("NumberFormat"))
+local UiLib = require(script.Parent:WaitForChild("UiLib"))
+
+local Theme = UiLib.Theme
+
+local Panels = {}
+
+local api -- { getState, getMoney, act, toast }
+local panelLayer
+local barLayer
+local current = nil
+local barButtons = {}
+local autoBtn = nil
+local rebirthBtn = nil
+local glowTween = nil
+local glowActive = false
+local prevCanRebirth = false
+local barStateSeen = false
+local buildBar -- объявлено заранее: используется в Panels.init, определение ниже
+
+-- =====================================================================
+-- Основа
+-- =====================================================================
+local openers = {}
+
+function Panels.init(opts)
+	api = opts.api
+	panelLayer = opts.panelGui
+	barLayer = opts.barGui
+	buildBar()
+end
+
+function Panels.close()
+	if current then
+		current.frame:Destroy()
+		current = nil
+	end
+end
+
+function Panels.toggle(name)
+	if current and current.name == name then
+		Panels.close()
+		return
+	end
+	Panels.close()
+	if not api.getState() then
+		api.toast("Фабрика ещё загружается...", "info")
+		return
+	end
+	local opener = openers[name]
+	if opener then
+		opener()
+	end
+end
+
+function Panels.isOpen(name)
+	return current ~= nil and current.name == name
+end
+
+local function setGlow(btn, on)
+	if on and not glowActive then
+		glowActive = true
+		glowTween = TweenService:Create(
+			btn,
+			TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+			{ BackgroundColor3 = Theme.accentDark }
+		)
+		glowTween:Play()
+	elseif not on and glowActive then
+		glowActive = false
+		if glowTween then
+			glowTween:Cancel()
+		end
+		btn.BackgroundColor3 = Theme.panelLight
+	end
+end
+
+local function updateBar(S)
+	-- видимость админ-кнопки
+	if barButtons.admin then
+		barButtons.admin.Visible = S.admin and true or false
+	end
+	-- авто-кнопка
+	if autoBtn then
+		local on = (S.autoBuy or 0) >= 1
+		autoBtn.Text = on and "Авто: ВКЛ" or "Авто: ВЫКЛ"
+		autoBtn.BackgroundColor3 = on and Theme.greenDark or Theme.panelLight
+		autoBtn.TextColor3 = on and Color3.fromRGB(220, 255, 230) or Theme.text
+	end
+	-- подсветка перерождения
+	if rebirthBtn then
+		setGlow(rebirthBtn, S.canRebirth and true or false)
+	end
+	-- кнопка авто-менеджера видна всегда
+	if autoBtn then
+		autoBtn.Visible = true
+	end
+	-- всплывающее уведомление о готовности (только по переходу false -> true)
+	if barStateSeen and S.canRebirth and not prevCanRebirth then
+		api.toast("МОЖНО ПЕРЕРОЖДАТЬСЯ! Откройте меню «Перерождение»", "rebirth")
+	end
+	barStateSeen = true
+	prevCanRebirth = S.canRebirth and true or false
+end
+
+function Panels.onState(S)
+	updateBar(S)
+	if current and current.update then
+		current.update(S)
+	end
+end
+
+-- =====================================================================
+-- Хелперы окон
+-- =====================================================================
+-- Масштаб окна под ширину экрана (мобильные устройства)
+local function fitToScreen(frame)
+	local cam = workspace.CurrentCamera
+	local vw = cam and cam.ViewportSize.X or 1200
+	local scale = math.min(1, math.max(0.55, vw / 900))
+	local us = Instance.new("UIScale")
+	us.Scale = scale
+	us.Parent = frame
+	return us
+end
+
+local function makeWindow(title, subtitle)
+	local frame = Instance.new("Frame")
+	frame.Name = "Window"
+	frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	frame.Position = UDim2.fromScale(0.5, 0.5)
+	frame.Size = UDim2.fromOffset(800, 540)
+	frame.BackgroundColor3 = Theme.bg
+	frame.BackgroundTransparency = 0.02
+	frame.BorderSizePixel = 0
+	UiLib.round(frame, 16)
+	UiLib.stroke(frame, Theme.accent, 2, 0.35)
+
+	UiLib.label(frame, title, {
+		Position = UDim2.fromOffset(22, 12),
+		Size = UDim2.new(1, -110, 0, 32),
+		Font = Enum.Font.GothamBlack,
+		TextSize = 24,
+		TextColor3 = Theme.accent,
+	})
+	if subtitle then
+		UiLib.label(frame, subtitle, {
+			Position = UDim2.fromOffset(22, 44),
+			Size = UDim2.new(1, -110, 0, 20),
+			Font = Enum.Font.Gotham,
+			TextSize = 14,
+			TextColor3 = Theme.sub,
+		})
+	end
+
+	local close = UiLib.button(frame, "X", {
+		Position = UDim2.new(1, -54, 0, 12),
+		Size = UDim2.fromOffset(42, 42),
+		TextSize = 20,
+		color = Theme.red,
+	}, function()
+		Panels.close()
+	end)
+	close.TextColor3 = Color3.fromRGB(255, 230, 230)
+
+	local content = UiLib.scroll(frame, {
+		Position = UDim2.fromOffset(16, subtitle and 74 or 56),
+		Size = UDim2.new(1, -32, 1, subtitle and -92 or -74),
+	})
+	fitToScreen(frame)
+	frame.Parent = panelLayer
+	return frame, content
+end
+
+local function rowFrame(parent, height)
+	local row = Instance.new("Frame")
+	row.BackgroundColor3 = Theme.panel
+	row.BorderSizePixel = 0
+	row.Size = UDim2.new(1, -6, 0, height)
+	UiLib.round(row, 10)
+	row.Parent = parent
+	return row
+end
+
+local STYLE_MAX = Color3.fromRGB(60, 60, 72)
+
+local function styleAfford(btn, affordable, baseColor)
+	btn.BackgroundColor3 = affordable and baseColor or STYLE_MAX
+	btn.TextColor3 = affordable and Color3.fromRGB(22, 34, 22) or Theme.sub
+	btn.Active = affordable
+end
+
+-- =====================================================================
+-- МАГАЗИН ЗАРАБОТКА
+-- =====================================================================
+local function openMethods()
+	local S = api.getState()
+	local money = api.getMoney()
+	local frame, content = makeWindow(
+		"МАГАЗИН ЗАРАБОТКА",
+		"Открывайте новые методы и прокачивайте существующие. Доход: "
+			.. NF.format(S.income) .. "/сек"
+	)
+	local rows = {}
+
+	for _, def in ipairs(Config.MethodList) do
+		local row = rowFrame(content, 62)
+		local nameL = UiLib.label(row, def.name, {
+			Position = UDim2.fromOffset(14, 6),
+			Size = UDim2.new(1, -176, 0, 26),
+			TextSize = 17,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		local subL = UiLib.label(row, "", {
+			Position = UDim2.fromOffset(14, 32),
+			Size = UDim2.new(1, -176, 0, 22),
+			Font = Enum.Font.Gotham,
+			TextSize = 14,
+			TextColor3 = Theme.sub,
+		})
+		local btn = UiLib.button(row, "", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -12, 0.5, 0),
+			Size = UDim2.fromOffset(146, 48),
+			TextSize = 15,
+		}, function()
+			local st = api.getState()
+			local lvl = st.methods[def.id] or 0
+			if lvl >= 1 then
+				api.act({ type = "upgrade", id = def.id })
+			else
+				api.act({ type = "unlock", id = def.id })
+			end
+		end)
+		table.insert(rows, { def = def, name = nameL, sub = subL, btn = btn })
+	end
+
+	local function update(state)
+		local m = api.getMoney()
+		for _, r in ipairs(rows) do
+			local def = r.def
+			local lvl = state.methods[def.id] or 0
+			local cost = state.methodCosts[def.id]
+			if lvl >= Config.MaxMethodLevel then
+				r.sub.Text = "Ур. " .. lvl .. " · +" .. NF.format(def.income * lvl) .. "/сек  ·  МАКС"
+				r.btn.Text = "МАКС"
+				styleAfford(r.btn, false, Theme.panelLight)
+			elseif lvl >= 1 then
+				r.sub.Text = "Ур. " .. lvl .. " · +" .. NF.format(def.income * lvl) .. "/сек"
+				r.btn.Text = "Улучшить\n" .. NF.format(cost or 0)
+				styleAfford(r.btn, m >= (cost or math.huge), Theme.green)
+			else
+				local locked = def.requires and not state.builds[def.requires]
+				if locked then
+					local reqDef = Config.Builds[def.requires]
+					r.sub.Text = "Закрыто · нужна постройка «" .. (reqDef and reqDef.name or "?") .. "»"
+					r.btn.Text = "Нужна\nпостройка"
+					styleAfford(r.btn, false, STYLE_MAX)
+				else
+					r.sub.Text = "Закрыто · доход +" .. NF.format(def.income) .. "/сек"
+					r.btn.Text = "Открыть\n" .. NF.format(cost or 0)
+					styleAfford(r.btn, m >= (cost or math.huge), Theme.accent)
+				end
+			end
+		end
+	end
+
+	update(S)
+	current = { name = "methods", frame = frame, update = update }
+end
+openers.methods = openMethods
+
+-- =====================================================================
+-- ТЕРРИТОРИЯ (постройки)
+-- =====================================================================
+local function openBuilds()
+	local S = api.getState()
+	local frame, content = makeWindow(
+		"ОБУСТРОЙСТВО ТЕРРИТОРИИ",
+		"Постройки сохраняются навсегда (даже при перерождении) и дают +% к доходу. Всего бонус: +"
+			.. math.floor((S.buildMult or 0) * 100) .. "%"
+	)
+	local rows = {}
+
+	for _, def in ipairs(Config.BuildList) do
+		local row = rowFrame(content, 62)
+		UiLib.label(row, def.name, {
+			Position = UDim2.fromOffset(14, 6),
+			Size = UDim2.new(1, -176, 0, 26),
+			TextSize = 17,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		local subL = UiLib.label(row, "", {
+			Position = UDim2.fromOffset(14, 32),
+			Size = UDim2.new(1, -176, 0, 22),
+			Font = Enum.Font.Gotham,
+			TextSize = 14,
+			TextColor3 = Theme.sub,
+		})
+		local btn = UiLib.button(row, "", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -12, 0.5, 0),
+			Size = UDim2.fromOffset(146, 48),
+			TextSize = 15,
+		}, function()
+			api.act({ type = "build", id = def.id })
+		end)
+		table.insert(rows, { def = def, sub = subL, btn = btn })
+	end
+
+	local function update(state)
+		local m = api.getMoney()
+		for _, r in ipairs(rows) do
+			local def = r.def
+			local owned = state.builds[def.id]
+			local cost = state.buildCosts[def.id]
+			if owned then
+				r.sub.Text = "+" .. math.floor(def.incomeMult * 100) .. "% ко всему доходу · Построено"
+				r.sub.TextColor3 = Theme.green
+				r.btn.Text = "Готово"
+				styleAfford(r.btn, false, STYLE_MAX)
+			else
+				r.sub.Text = "+" .. math.floor(def.incomeMult * 100) .. "% ко всему доходу"
+				r.sub.TextColor3 = Theme.sub
+				r.btn.Text = "Построить\n" .. NF.format(cost or 0)
+				styleAfford(r.btn, m >= (cost or math.huge), Theme.accent)
+			end
+		end
+	end
+
+	update(S)
+	current = { name = "builds", frame = frame, update = update }
+end
+openers.builds = openBuilds
+
+-- =====================================================================
+-- ПЕРЕРОЖДЕНИЕ
+-- =====================================================================
+local function openRebirth()
+	local S = api.getState()
+	local frame = Instance.new("Frame")
+	frame.Name = "Window"
+	frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	frame.Position = UDim2.fromScale(0.5, 0.5)
+	frame.Size = UDim2.fromOffset(560, 500)
+	frame.BackgroundColor3 = Theme.bg
+	frame.BorderSizePixel = 0
+	UiLib.round(frame, 16)
+	UiLib.stroke(frame, Theme.accent, 2, 0.35)
+	fitToScreen(frame)
+	frame.Parent = panelLayer
+
+	UiLib.label(frame, "ПЕРЕРОЖДЕНИЕ", {
+		Position = UDim2.fromOffset(22, 14),
+		Size = UDim2.new(1, -100, 0, 34),
+		Font = Enum.Font.GothamBlack,
+		TextSize = 26,
+		TextColor3 = Theme.accent,
+	})
+	UiLib.button(frame, "X", {
+		Position = UDim2.new(1, -54, 0, 12),
+		Size = UDim2.fromOffset(42, 42),
+		TextSize = 20,
+		color = Theme.red,
+	}, function()
+		Panels.close()
+	end).TextColor3 = Color3.fromRGB(255, 230, 230)
+
+	local info = UiLib.label(frame, "", {
+		Position = UDim2.fromOffset(24, 64),
+		Size = UDim2.new(1, -48, 0, 26),
+		TextSize = 18,
+		TextColor3 = Theme.text,
+	})
+	local reqL = UiLib.label(frame, "", {
+		Position = UDim2.fromOffset(24, 94),
+		Size = UDim2.new(1, -48, 0, 22),
+		Font = Enum.Font.Gotham,
+		TextSize = 15,
+		TextColor3 = Theme.sub,
+	})
+	local barBg, barFill = UiLib.progress(frame, {
+		Position = UDim2.fromOffset(24, 124),
+		Size = UDim2.new(1, -48, 0, 26),
+		fillColor = Theme.accent,
+	})
+	local progressL = UiLib.label(frame, "", {
+		Position = UDim2.fromOffset(24, 124),
+		Size = UDim2.new(1, -48, 0, 26),
+		Font = Enum.Font.GothamBold,
+		TextSize = 15,
+		TextColor3 = Color3.new(1, 1, 1),
+		TextXAlignment = Enum.TextXAlignment.Center,
+	})
+	UiLib.stroke(progressL, Color3.fromRGB(20, 20, 20), 3, 0.3)
+	local gainL = UiLib.label(frame, "", {
+		Position = UDim2.fromOffset(24, 162),
+		Size = UDim2.new(1, -48, 0, 30),
+		Font = Enum.Font.GothamBlack,
+		TextSize = 20,
+		TextColor3 = Theme.green,
+	})
+	local rulesL = UiLib.label(frame,
+		"Сбрасывается: деньги и методы заработка.\n"
+			.. "Сохраняется: постройки территории, очки перерождения, RP-улучшения, прогресс наград.\n"
+			.. "Чем больше заработаете за забег — тем больше очков получите!",
+		{
+			Position = UDim2.fromOffset(24, 204),
+			Size = UDim2.new(1, -48, 0, 90),
+			Font = Enum.Font.Gotham,
+			TextSize = 15,
+			TextColor3 = Theme.sub,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			TextWrapped = true,
+		}
+	)
+	local btn = UiLib.button(frame, "ПЕРЕРОДИТЬСЯ", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 310),
+		Size = UDim2.fromOffset(320, 64),
+		TextSize = 24,
+		color = Theme.green,
+	}, function()
+		api.act({ type = "rebirth" })
+	end)
+	btn.TextColor3 = Color3.fromRGB(20, 45, 25)
+
+	local statsL = UiLib.label(frame, "", {
+		Position = UDim2.fromOffset(24, 392),
+		Size = UDim2.new(1, -48, 0, 80),
+		Font = Enum.Font.Gotham,
+		TextSize = 15,
+		TextColor3 = Theme.sub,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+	})
+
+	local function update(state)
+		info.Text = "Перерождение #" .. state.rebirths .. "  ·  Очки перерождения: " .. state.rp
+		reqL.Text = "Требование заработка за забег: " .. NF.format(state.earnedRun) .. " / " .. NF.format(state.rebirthReq)
+		local frac = 0
+		if state.rebirthReq > 0 then
+			frac = math.min(1, state.earnedRun / state.rebirthReq)
+		end
+		barFill.Size = UDim2.fromScale(frac, 1)
+		progressL.Text = math.floor(frac * 100) .. "%"
+		gainL.Text = "Награда: +" .. state.rpGainPreview .. " очков перерождения"
+		btn.Text = state.canRebirth and "ПЕРЕРОДИТЬСЯ" or "Ещё не хватает"
+		btn.BackgroundColor3 = state.canRebirth and Theme.green or STYLE_MAX
+		btn.TextColor3 = state.canRebirth and Color3.fromRGB(20, 45, 25) or Theme.sub
+		btn.Active = state.canRebirth and true or false
+		statsL.Text = "Всего перерождений: " .. state.rebirths
+			.. "  ·  Всего очков получено: " .. state.rpTotal
+			.. "\nЗаработано за всё время: " .. NF.format(state.earnedTotal)
+			.. "  ·  Участок #" .. state.plotIndex
+	end
+
+	update(S)
+	current = { name = "rebirth", frame = frame, update = update }
+end
+openers.rebirth = openRebirth
+
+-- =====================================================================
+-- RP-МАГАЗИН
+-- =====================================================================
+local function openRpShop()
+	local S = api.getState()
+	local frame, content = makeWindow(
+		"МАГАЗИН ОЧКОВ ПЕРЕРОЖДЕНИЯ",
+		"Очки даются за перерождения: " .. S.rp .. " RP доступно"
+	)
+	local rows = {}
+
+	for _, def in ipairs(Config.RPUpgrades) do
+		local row = rowFrame(content, 74)
+		UiLib.label(row, def.name, {
+			Position = UDim2.fromOffset(14, 6),
+			Size = UDim2.new(1, -176, 0, 24),
+			TextSize = 17,
+		})
+		local subL = UiLib.label(row, def.desc, {
+			Position = UDim2.fromOffset(14, 30),
+			Size = UDim2.new(1, -176, 0, 36),
+			Font = Enum.Font.Gotham,
+			TextSize = 13,
+			TextColor3 = Theme.sub,
+			TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		})
+		local btn = UiLib.button(row, "", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -12, 0.5, 0),
+			Size = UDim2.fromOffset(146, 48),
+			TextSize = 15,
+		}, function()
+			api.act({ type = "rp", id = def.id })
+		end)
+		table.insert(rows, { def = def, sub = subL, btn = btn })
+	end
+
+	local function update(state)
+		for _, r in ipairs(rows) do
+			local def = r.def
+			local lvl = state.rpUp[def.id] or 0
+			local cost = state.rpCosts[def.id]
+			if lvl >= def.maxLevel then
+				r.sub.Text = def.desc .. "  ·  Ур. " .. lvl .. "/" .. def.maxLevel .. " (МАКС)"
+				r.btn.Text = "МАКС"
+				styleAfford(r.btn, false, STYLE_MAX)
+			else
+				r.sub.Text = def.desc .. "  ·  Ур. " .. lvl .. "/" .. def.maxLevel
+				r.btn.Text = cost .. " RP"
+				styleAfford(r.btn, state.rp >= (cost or math.huge), Theme.blue)
+			end
+		end
+	end
+
+	update(S)
+	current = { name = "rp", frame = frame, update = update }
+end
+openers.rp = openRpShop
+
+-- =====================================================================
+-- ДРУЗЬЯ
+-- =====================================================================
+local function openFriends()
+	local S = api.getState()
+	local frame, content = makeWindow("БОНУСЫ ЗА ДРУЗЕЙ", "Играйте с друзьями — получайте больше бананов!")
+
+	local info = UiLib.label(content,
+		"Каждый друг в том же сервере даёт +15% ко всему доходу (максимум 5 друзей, до +75%).\n"
+			.. "Улучшение «Командный дух» увеличивает бонус за друга.",
+		{
+			Size = UDim2.new(1, -6, 0, 70),
+			Font = Enum.Font.Gotham,
+			TextSize = 16,
+			TextColor3 = Theme.sub,
+			TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}
+	)
+	local multL = UiLib.label(content, "", {
+		Size = UDim2.new(1, -6, 0, 40),
+		Font = Enum.Font.GothamBlack,
+		TextSize = 22,
+		TextColor3 = Theme.accent,
+	})
+	local listTitle = UiLib.label(content, "Друзья в этом сервере:", {
+		Size = UDim2.new(1, -6, 0, 26),
+		TextSize = 17,
+	})
+	local listL = UiLib.label(content, "", {
+		Size = UDim2.new(1, -6, 0, 140),
+		Font = Enum.Font.Gotham,
+		TextSize = 16,
+		TextColor3 = Theme.green,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+	})
+	local breakdown = UiLib.label(content, "", {
+		Size = UDim2.new(1, -6, 0, 150),
+		Font = Enum.Font.Gotham,
+		TextSize = 14,
+		TextColor3 = Theme.sub,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+	})
+
+	local function update(state)
+		multL.Text = "Сейчас: ×" .. string.format("%.2f", state.friendMult) .. " за друзей (друзей: "
+			.. state.friendCount .. "/" .. Config.Friend.MaxFriends .. ")"
+		if #state.friends > 0 then
+			listL.Text = table.concat(state.friends, ", ")
+		else
+			listL.Text = "Пока никого — зовите друзей в игру!"
+		end
+		local rpMult = 1 + 0.25 * (state.rpUp.income or 0)
+		breakdown.Text = "Текущий доход: " .. NF.format(state.income) .. "/сек\n"
+			.. "Базовый доход методов: " .. NF.format(state.incomeBase) .. "/сек\n"
+			.. "Множитель RP («Сила банана»): ×" .. string.format("%.2f", rpMult) .. "\n"
+			.. "Множитель построек: + " .. math.floor((state.buildMult or 0) * 100) .. "%\n"
+			.. "Множитель друзей: ×" .. string.format("%.2f", state.friendMult) .. "\n"
+			.. "Пассы: ×" .. ((state.gamepasses.double_income and 2) or 1)
+				.. ((state.gamepasses.vip and " ×1.15 VIP") or "")
+	end
+
+	update(S)
+	current = { name = "friends", frame = frame, update = update }
+end
+openers.friends = openFriends
+
+-- =====================================================================
+-- ДОНАТ
+-- =====================================================================
+local function openDonate()
+	local S = api.getState()
+	local frame, content = makeWindow(
+		"ПОДДЕРЖКА ФАБРИКИ",
+		"Цены в Robux. Деньги считаются от вашего дохода и ограничены — экономику не сломают."
+	)
+
+	UiLib.label(content, "Бананы за Robux:", {
+		Size = UDim2.new(1, -6, 0, 26),
+		TextSize = 18,
+		TextColor3 = Theme.accent,
+		LayoutOrder = 1,
+	})
+	local productRows = {}
+	for i, def in ipairs(Config.Products) do
+		local row = rowFrame(content, 62)
+		row.LayoutOrder = 1 + i
+		UiLib.label(row, def.name, {
+			Position = UDim2.fromOffset(14, 6),
+			Size = UDim2.new(1, -200, 0, 26),
+			TextSize = 17,
+		})
+		local subL = UiLib.label(row, "", {
+			Position = UDim2.fromOffset(14, 32),
+			Size = UDim2.new(1, -200, 0, 22),
+			Font = Enum.Font.Gotham,
+			TextSize = 14,
+			TextColor3 = Theme.sub,
+		})
+		local btn = UiLib.button(row, def.price .. " R$", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -12, 0.5, 0),
+			Size = UDim2.fromOffset(150, 46),
+			TextSize = 17,
+			color = Theme.accent,
+		}, function()
+			api.act({ type = "product", id = def.id })
+		end)
+		btn.TextColor3 = Color3.fromRGB(40, 32, 8)
+		table.insert(productRows, { def = def, sub = subL })
+	end
+
+	UiLib.label(content, "Пассы (навсегда):", {
+		Size = UDim2.new(1, -6, 0, 30),
+		TextSize = 18,
+		TextColor3 = Theme.accent,
+		LayoutOrder = 100,
+	})
+	local passRows = {}
+	for _, def in ipairs(Config.Gamepasses) do
+		local row = rowFrame(content, 74)
+		row.LayoutOrder = 101 + #passRows
+		UiLib.label(row, def.name, {
+			Position = UDim2.fromOffset(14, 6),
+			Size = UDim2.new(1, -200, 0, 24),
+			TextSize = 17,
+		})
+		local subL = UiLib.label(row, def.desc, {
+			Position = UDim2.fromOffset(14, 30),
+			Size = UDim2.new(1, -200, 0, 36),
+			Font = Enum.Font.Gotham,
+			TextSize = 13,
+			TextColor3 = Theme.sub,
+			TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		})
+		local btn = UiLib.button(row, def.price .. " R$", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -12, 0.5, 0),
+			Size = UDim2.fromOffset(150, 46),
+			TextSize = 17,
+			color = Theme.accent,
+		}, function()
+			api.act({ type = "pass", id = def.id })
+		end)
+		btn.TextColor3 = Color3.fromRGB(40, 32, 8)
+		table.insert(passRows, { def = def, sub = subL, btn = btn })
+	end
+
+	local function update(state)
+		for _, r in ipairs(productRows) do
+			local est = state.productEstimates and state.productEstimates[r.def.id]
+			r.sub.Text = "≈ +" .. NF.format(est or 0) .. " бананов сразу"
+		end
+		for _, r in ipairs(passRows) do
+			local owned = state.gamepasses and state.gamepasses[r.def.id]
+			if owned then
+				r.btn.Text = "Куплено ✓"
+				r.btn.BackgroundColor3 = Theme.greenDark
+				r.btn.TextColor3 = Color3.fromRGB(220, 255, 230)
+				r.btn.Active = false
+			end
+		end
+	end
+
+	update(S)
+	current = { name = "donate", frame = frame, update = update }
+end
+openers.donate = openDonate
+
+-- =====================================================================
+-- АДМИН-МЕНЮ
+-- =====================================================================
+local function openAdmin()
+	local S = api.getState()
+	if not (S and S.admin) then
+		api.toast("Это меню только для админов", "error")
+		return
+	end
+	local frame = Instance.new("Frame")
+	frame.Name = "Window"
+	frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	frame.Position = UDim2.fromScale(0.5, 0.5)
+	frame.Size = UDim2.fromOffset(760, 560)
+	frame.BackgroundColor3 = Theme.bg
+	frame.BorderSizePixel = 0
+	UiLib.round(frame, 16)
+	UiLib.stroke(frame, Color3.fromRGB(255, 120, 120), 2, 0.2)
+	fitToScreen(frame)
+	frame.Parent = panelLayer
+
+	UiLib.label(frame, "👑 АДМИН-МЕНЮ", {
+		Position = UDim2.fromOffset(22, 12),
+		Size = UDim2.new(1, -110, 0, 32),
+		Font = Enum.Font.GothamBlack,
+		TextSize = 24,
+		TextColor3 = Color3.fromRGB(255, 150, 150),
+	})
+	UiLib.button(frame, "X", {
+		Position = UDim2.new(1, -54, 0, 12),
+		Size = UDim2.fromOffset(42, 42),
+		TextSize = 20,
+		color = Theme.red,
+	}, function()
+		Panels.close()
+	end).TextColor3 = Color3.fromRGB(255, 230, 230)
+
+	-- сумма
+	UiLib.label(frame, "Сумма / количество:", {
+		Position = UDim2.fromOffset(22, 56),
+		Size = UDim2.fromOffset(220, 22),
+		Font = Enum.Font.Gotham,
+		TextSize = 14,
+		TextColor3 = Theme.sub,
+	})
+	local amountBox = Instance.new("TextBox")
+	amountBox.Position = UDim2.fromOffset(22, 80)
+	amountBox.Size = UDim2.fromOffset(240, 40)
+	amountBox.BackgroundColor3 = Theme.panel
+	amountBox.Font = Enum.Font.GothamBold
+	amountBox.TextSize = 18
+	amountBox.TextColor3 = Theme.accent
+	amountBox.PlaceholderText = "напр. 1.5M"
+	amountBox.Text = "1M"
+	amountBox.ClearTextOnFocus = false
+	UiLib.round(amountBox, 8)
+	amountBox.Parent = frame
+
+	local presetValues = { "1K", "1M", "100M", "1B", "1T" }
+	for i, v in ipairs(presetValues) do
+		UiLib.button(frame, v, {
+			Position = UDim2.fromOffset(274 + (i - 1) * 54, 80),
+			Size = UDim2.fromOffset(48, 40),
+			TextSize = 14,
+			color = Theme.panelLight,
+		}, function()
+			amountBox.Text = v
+		end)
+	end
+
+	-- список игроков
+	UiLib.label(frame, "Игроки в сервере (выберите):", {
+		Position = UDim2.fromOffset(22, 132),
+		Size = UDim2.fromOffset(300, 22),
+		Font = Enum.Font.Gotham,
+		TextSize = 14,
+		TextColor3 = Theme.sub,
+	})
+	local playersScroll = UiLib.scroll(frame, {
+		Position = UDim2.fromOffset(22, 158),
+		Size = UDim2.fromOffset(330, 220),
+		BackgroundColor3 = Theme.panelDark,
+		BorderSizePixel = 0,
+	})
+	UiLib.round(playersScroll, 8)
+	UiLib.pad(playersScroll, 6)
+
+	local selectedLabel = UiLib.label(frame, "Выбран: —", {
+		Position = UDim2.fromOffset(22, 386),
+		Size = UDim2.fromOffset(330, 22),
+		Font = Enum.Font.GothamBold,
+		TextSize = 15,
+		TextColor3 = Theme.accent,
+	})
+	local selectedUserId = nil
+	local selectedRowBtn = nil
+
+	local function rebuildPlayers(state)
+		for _, c in ipairs(playersScroll:GetChildren()) do
+			if c:IsA("Frame") then
+				c:Destroy()
+			end
+		end
+		selectedUserId = nil
+		selectedRowBtn = nil
+		selectedLabel.Text = "Выбран: —"
+		for _, p in ipairs(state.players) do
+			local row = Instance.new("Frame")
+			row.BackgroundColor3 = Theme.panel
+			row.Size = UDim2.new(1, -4, 0, 38)
+			UiLib.round(row, 6)
+			row.Parent = playersScroll
+			local nameL = UiLib.label(row, p.displayName .. "  (" .. p.name .. ")", {
+				Position = UDim2.fromOffset(10, 0),
+				Size = UDim2.new(1, -20, 1, 0),
+				Font = Enum.Font.Gotham,
+				TextSize = 14,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+			})
+			local selectBtn = Instance.new("TextButton")
+			selectBtn.BackgroundTransparency = 1
+			selectBtn.Text = ""
+			selectBtn.Size = UDim2.fromScale(1, 1)
+			selectBtn.Parent = row
+			selectBtn.MouseButton1Click:Connect(function()
+				selectedUserId = p.userId
+				selectedLabel.Text = "Выбран: " .. p.displayName
+				if selectedRowBtn then
+					selectedRowBtn.Parent.BackgroundColor3 = Theme.panel
+				end
+				selectedRowBtn = row
+				row.BackgroundColor3 = Theme.accentDark
+				nameL.TextColor3 = Color3.fromRGB(30, 26, 10)
+			end)
+		end
+	end
+	rebuildPlayers(S)
+
+	local function adminAct(action, withAmount)
+		if not selectedUserId then
+			api.toast("Сначала выберите игрока", "error")
+			return
+		end
+		local payload = { type = "admin", action = action, target = selectedUserId }
+		if withAmount then
+			payload.amount = amountBox.Text
+		end
+		api.act(payload)
+	end
+
+	-- кнопки действий
+	local actions = {
+		{ label = "Выдать деньги", action = "giveMoney", amount = true, color = Theme.green },
+		{ label = "Задать деньги", action = "setMoney", amount = true, color = Theme.panelLight },
+		{ label = "Выдать RP", action = "giveRP", amount = true, color = Theme.blue },
+		{ label = "Телепорт ко мне", action = "toMe", amount = false, color = Theme.panelLight },
+		{ label = "Заморозить", action = "freeze", amount = false, color = Theme.panelLight },
+		{ label = "Кик", action = "kick", amount = false, color = Theme.red },
+	}
+	for i, a in ipairs(actions) do
+		local col = (i - 1) % 3
+		local rowIdx = math.floor((i - 1) / 3)
+		local b = UiLib.button(frame, a.label, {
+			Position = UDim2.fromOffset(380 + col * 124, 60 + rowIdx * 52),
+			Size = UDim2.fromOffset(116, 44),
+			TextSize = 14,
+			color = a.color,
+		}, function()
+			adminAct(a.action, a.amount)
+		end)
+		if a.color == Theme.green then
+			b.TextColor3 = Color3.fromRGB(22, 44, 26)
+		elseif a.color == Theme.red then
+			b.TextColor3 = Color3.fromRGB(255, 230, 230)
+		end
+	end
+
+	UiLib.button(frame, "Выдать ВСЕМ игрокам", {
+		Position = UDim2.fromOffset(380, 170),
+		Size = UDim2.fromOffset(364, 44),
+		TextSize = 16,
+		color = Theme.accent,
+	}, function()
+		api.act({ type = "admin", action = "giveAll", amount = amountBox.Text })
+	end).TextColor3 = Color3.fromRGB(40, 32, 8)
+
+	-- управление админами
+	UiLib.label(frame, "Список админов (ID):", {
+		Position = UDim2.fromOffset(380, 230),
+		Size = UDim2.fromOffset(300, 22),
+		Font = Enum.Font.Gotham,
+		TextSize = 14,
+		TextColor3 = Theme.sub,
+	})
+	local adminListL = UiLib.label(frame, "", {
+		Position = UDim2.fromOffset(380, 254),
+		Size = UDim2.fromOffset(364, 74),
+		Font = Enum.Font.Gotham,
+		TextSize = 14,
+		TextColor3 = Theme.accent,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+	})
+	local adminBox = Instance.new("TextBox")
+	adminBox.Position = UDim2.fromOffset(380, 336)
+	adminBox.Size = UDim2.fromOffset(230, 40)
+	adminBox.BackgroundColor3 = Theme.panel
+	adminBox.Font = Enum.Font.GothamBold
+	adminBox.TextSize = 16
+	adminBox.TextColor3 = Theme.text
+	adminBox.PlaceholderText = "ID или имя игрока"
+	adminBox.Text = ""
+	adminBox.ClearTextOnFocus = false
+	UiLib.round(adminBox, 8)
+	adminBox.Parent = frame
+
+	UiLib.button(frame, "Добавить", {
+		Position = UDim2.fromOffset(618, 336),
+		Size = UDim2.fromOffset(62, 40),
+		TextSize = 14,
+		color = Theme.green,
+	}, function()
+		api.act({ type = "admin", action = "addAdmin", target = adminBox.Text })
+	end).TextColor3 = Color3.fromRGB(22, 44, 26)
+	UiLib.button(frame, "Удалить", {
+		Position = UDim2.fromOffset(686, 336),
+		Size = UDim2.fromOffset(58, 40),
+		TextSize = 14,
+		color = Theme.red,
+	}, function()
+		api.act({ type = "admin", action = "removeAdmin", target = adminBox.Text })
+	end).TextColor3 = Color3.fromRGB(255, 230, 230)
+
+	local hint = UiLib.label(frame,
+		"Совет: добавляйте админов в список в игре — он сохраняется и виден всем админам.\n"
+			.. "Также можно прописать ID в GameConfig.lua (Config.Admins).",
+		{
+			Position = UDim2.fromOffset(22, 480),
+			Size = UDim2.new(1, -44, 0, 60),
+			Font = Enum.Font.Gotham,
+			TextSize = 14,
+			TextColor3 = Theme.sub,
+			TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}
+	)
+
+	local function update(state)
+		if state.adminList then
+			adminListL.Text = table.concat(state.adminList, ", ")
+			if #state.adminList == 0 then
+				adminListL.Text = "пусто"
+			end
+		end
+		if #state.players > 0 and not selectedUserId then
+			-- обновляем список игроков, если он изменился (вошёл/вышел)
+			local needsRebuild = false
+			for _, c in ipairs(playersScroll:GetChildren()) do
+				if c:IsA("Frame") then
+					needsRebuild = true
+					break
+				end
+			end
+			-- не перестраиваем, если игрок уже выбран — только при пустом списке строк
+		end
+	end
+
+	update(S)
+	current = { name = "admin", frame = frame, update = update }
+end
+openers.admin = openAdmin
+
+-- =====================================================================
+-- НИЖНЯЯ ПАНЕЛЬ
+-- =====================================================================
+buildBar = function()
+	local frame = Instance.new("Frame")
+	frame.Name = "BottomBar"
+	frame.AnchorPoint = Vector2.new(0.5, 1)
+	frame.Position = UDim2.new(0.5, 0, 1, -6)
+	frame.Size = UDim2.fromOffset(0, 56)
+	frame.AutomaticSize = Enum.AutomaticSize.X
+	frame.BackgroundTransparency = 1
+	UiLib.list(frame, 6, Enum.HorizontalAlignment.Center, Enum.VerticalAlignment.Center)
+	fitToScreen(frame)
+	frame.Parent = barLayer
+
+	local defs = {
+		{ key = "methods", label = "Магазин", hint = "B" },
+		{ key = "builds", label = "Территория", hint = "T" },
+		{ key = "rebirth", label = "Перерождение" },
+		{ key = "rp", label = "RP-магазин", hint = "U" },
+		{ key = "friends", label = "Друзья", hint = "H" },
+		{ key = "donate", label = "Донат" },
+		{ key = "admin", label = "Админ", adminOnly = true },
+	}
+	for order, d in ipairs(defs) do
+		local text = d.label .. (d.hint and ("\n[" .. d.hint .. "]") or "")
+		local b = UiLib.button(frame, text, {
+			Size = UDim2.fromOffset(116, 54),
+			TextSize = 14,
+			LayoutOrder = order,
+		}, function()
+			Panels.toggle(d.key)
+		end)
+		if d.adminOnly then
+			b.Visible = false
+		end
+		barButtons[d.key] = b
+		if d.key == "rebirth" then
+			rebirthBtn = b
+		end
+	end
+
+	-- кнопка авто-менеджера справа
+	autoBtn = UiLib.button(barLayer, "Авто: ВЫКЛ", {
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -10, 1, -6),
+		Size = UDim2.fromOffset(120, 44),
+		TextSize = 14,
+	}, function()
+		api.act({ type = "autoBuy" })
+	end)
+	autoBtn.Visible = true -- состояние приходит в onState
+end
+
+-- показывать кнопку авто всегда (уровень RP влияет только на работу)
+function Panels.setAutoVisible(visible)
+	if autoBtn then
+		autoBtn.Visible = visible
+	end
+end
+
+return Panels
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="25">
+					<Properties>
+						<string name="Name">UiLib</string>
+						<ProtectedString name="Source"><![CDATA[-- UiLib: вспомогательные функции для построения интерфейса из кода.
+local UiLib = {}
+
+UiLib.Theme = {
+	bg = Color3.fromRGB(20, 20, 28),
+	panel = Color3.fromRGB(32, 32, 45),
+	panelLight = Color3.fromRGB(46, 46, 64),
+	panelDark = Color3.fromRGB(26, 26, 36),
+	accent = Color3.fromRGB(255, 214, 64),
+	accentDark = Color3.fromRGB(210, 168, 40),
+	green = Color3.fromRGB(86, 220, 120),
+	greenDark = Color3.fromRGB(46, 140, 78),
+	red = Color3.fromRGB(235, 88, 88),
+	blue = Color3.fromRGB(96, 156, 255),
+	text = Color3.fromRGB(245, 245, 250),
+	sub = Color3.fromRGB(172, 172, 194),
+}
+
+local Theme = UiLib.Theme
+
+function UiLib.new(className, props)
+	local inst = Instance.new(className)
+	if props then
+		for k, v in pairs(props) do
+			inst[k] = v
+		end
+	end
+	return inst
+end
+
+function UiLib.round(inst, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius or 8)
+	c.Parent = inst
+	return c
+end
+
+function UiLib.stroke(inst, color, thickness, transparency)
+	local s = Instance.new("UIStroke")
+	s.Color = color or Theme.accent
+	s.Thickness = thickness or 1
+	s.Transparency = transparency or 0
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = inst
+	return s
+end
+
+function UiLib.pad(inst, px)
+	local p = Instance.new("UIPadding")
+	p.PaddingTop = UDim.new(0, px)
+	p.PaddingBottom = UDim.new(0, px)
+	p.PaddingLeft = UDim.new(0, px)
+	p.PaddingRight = UDim.new(0, px)
+	p.Parent = inst
+	return p
+end
+
+function UiLib.list(inst, gap, hAlign, vAlign)
+	local l = Instance.new("UIListLayout")
+	l.SortOrder = Enum.SortOrder.LayoutOrder
+	l.Padding = UDim.new(0, gap or 6)
+	l.HorizontalAlignment = hAlign or Enum.HorizontalAlignment.Left
+	l.VerticalAlignment = vAlign or Enum.VerticalAlignment.Top
+	l.Parent = inst
+	return l
+end
+
+function UiLib.label(parent, text, props)
+	local l = Instance.new("TextLabel")
+	l.BackgroundTransparency = 1
+	l.Font = Enum.Font.GothamBold
+	l.TextColor3 = Theme.text
+	l.TextSize = 16
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.TextYAlignment = Enum.TextYAlignment.Center
+	l.Text = text or ""
+	if props then
+		for k, v in pairs(props) do
+			l[k] = v
+		end
+	end
+	l.Parent = parent
+	return l
+end
+
+function UiLib.button(parent, text, props, onClick)
+	local b = Instance.new("TextButton")
+	b.AutoButtonColor = false
+	b.BackgroundColor3 = Theme.panelLight
+	b.Font = Enum.Font.GothamBold
+	b.TextColor3 = Theme.text
+	b.TextSize = 16
+	b.Text = text or ""
+	b.TextWrapped = true
+	local normalColor = Theme.panelLight
+	if props then
+		for k, v in pairs(props) do
+			if k ~= "color" then
+				b[k] = v
+			end
+		end
+		if props.color then
+			normalColor = props.color
+			b.BackgroundColor3 = props.color
+		end
+	end
+	UiLib.round(b, 8)
+
+	local function lighten(c, f)
+		return Color3.new(
+			math.min(1, c.R + f),
+			math.min(1, c.G + f),
+			math.min(1, c.B + f)
+		)
+	end
+	b.MouseEnter:Connect(function()
+		if b.Active then
+			b.BackgroundColor3 = lighten(normalColor, 0.08)
+		end
+	end)
+	b.MouseLeave:Connect(function()
+		b.BackgroundColor3 = normalColor
+	end)
+	if onClick then
+		b.MouseButton1Click:Connect(function()
+			onClick(b)
+		end)
+	end
+	b.Parent = parent
+	return b
+end
+
+function UiLib.scroll(parent, props)
+	local s = Instance.new("ScrollingFrame")
+	s.BackgroundTransparency = 1
+	s.BorderSizePixel = 0
+	s.ScrollBarThickness = 6
+	s.ScrollBarImageColor3 = Theme.accent
+	s.ScrollingDirection = Enum.ScrollingDirection.Y
+	s.CanvasSize = UDim2.new(0, 0, 0, 0)
+	s.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	s.ScrollingEnabled = true
+	if props then
+		for k, v in pairs(props) do
+			s[k] = v
+		end
+	end
+	UiLib.list(s, 6)
+	s.Parent = parent
+	return s
+end
+
+-- Прогресс-бар
+function UiLib.progress(parent, props)
+	local bg = Instance.new("Frame")
+	bg.Name = "ProgressBG"
+	bg.BackgroundColor3 = Theme.panelDark
+	bg.BorderSizePixel = 0
+	if props then
+		for k, v in pairs(props) do
+			if k ~= "fillColor" then
+				bg[k] = v
+			end
+		end
+	end
+	UiLib.round(bg, 999)
+	local fill = Instance.new("Frame")
+	fill.Name = "Fill"
+	fill.BackgroundColor3 = props and props.fillColor or Theme.accent
+	fill.BorderSizePixel = 0
+	fill.Size = UDim2.fromScale(0, 1)
+	UiLib.round(fill, 999)
+	fill.Parent = bg
+	bg.Parent = parent
+	return bg, fill
+end
+
+return UiLib
+]]></ProtectedString>
+					</Properties>
+				</Item>
+			</Item>
+		</Item>
+	</Item>
+</roblox>
